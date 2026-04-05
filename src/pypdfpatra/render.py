@@ -230,6 +230,24 @@ def _draw_background(
         start_page = int(border_box_y / PAGE_HEIGHT)
         end_page = int((border_box_y + border_box_h) / PAGE_HEIGHT)
 
+        # Phase 15: If skip_clipping is true (fixed boxes), we only draw on the
+        # current page and don't perform page-range traversal or ensure_page.
+        if skip_clipping:
+            pdf.set_fill_color(r, g, b)
+            # Local y position relative to whatever page we are on
+            local_y = border_box_y % PAGE_HEIGHT
+            if local_y + border_box_h > PAGE_HEIGHT:
+                # Still clip against physical page bottom
+                local_h = PAGE_HEIGHT - local_y
+            else:
+                local_h = border_box_h
+
+            if local_h > 0:
+                pdf.rect(
+                    x=border_box_x, y=local_y, w=border_box_w, h=local_h, style="F"
+                )
+            return
+
         for p in range(start_page, end_page + 1):
             if not getattr(pdf, "_suppress_page_jump", False):
                 _ensure_page(pdf, p)
@@ -336,7 +354,14 @@ def _draw_borders(
         start_page = int(line_y1 / PAGE_HEIGHT)
         end_page = int(line_y2 / PAGE_HEIGHT)
 
-        for p in range(start_page, end_page + 1):
+        if skip_clipping:
+            # Phase 15: Fixed element borders (headers)
+            current_p = pdf.page - 1
+            pages_to_draw = [current_p]
+        else:
+            pages_to_draw = range(start_page, end_page + 1)
+
+        for p in pages_to_draw:
             if not getattr(pdf, "_suppress_page_jump", False):
                 _ensure_page(pdf, p, page_rules=page_rules, page_names=page_names)
             pdf.set_draw_color(r, g, b)
@@ -366,10 +391,12 @@ def _draw_borders(
                 continue  # Whole fragment clipped out
 
             # Only draw horizontal borders on their respective first/last pages
-            if edge == "top" and p != start_page:
-                continue
-            if edge == "bottom" and p != end_page:
-                continue
+            # For fixed boxes, we always draw them as they are not fragmented
+            if not skip_clipping:
+                if edge == "top" and p != start_page:
+                    continue
+                if edge == "bottom" and p != end_page:
+                    continue
 
             def _draw_line(x1, y1, x2, y2, color_rgb=None, width=None):
                 if color_rgb:
@@ -650,10 +677,16 @@ def _draw_text(
     content_y = border_box_y + border_top + box.padding_top
 
     page_idx = int(content_y / PAGE_HEIGHT)
-    if not getattr(pdf, "_suppress_page_jump", False):
-        _ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
+    is_fixed = style.get("position", "static") == "fixed"
 
-    local_y = content_y - (page_idx * PAGE_HEIGHT)
+    if is_fixed:
+        # Fixed elements draw on the current page regardless of y
+        page_idx = pdf.page - 1
+        local_y = content_y % PAGE_HEIGHT
+    else:
+        if not getattr(pdf, "_suppress_page_jump", False):
+            _ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
+        local_y = content_y - (page_idx * PAGE_HEIGHT)
 
     color_str = style.get("color", DEFAULT_COLOR)
     rgb = parse_color(color_str)
@@ -770,9 +803,14 @@ def _draw_image(
     content_y = border_box_y + border_top + box.padding_top
 
     page_idx = int(content_y / PAGE_HEIGHT)
-    _ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
-
-    local_y = content_y - (page_idx * PAGE_HEIGHT)
+    is_fixed = style.get("position", "static") == "fixed"
+    if is_fixed:
+        # Fixed elements draw on current page
+        page_idx = pdf.page - 1
+        local_y = content_y % PAGE_HEIGHT
+    else:
+        _ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
+        local_y = content_y - (page_idx * PAGE_HEIGHT)
 
     try:
         pdf.image(name=img_src, x=content_x, y=local_y, w=box.w, h=box.h)
@@ -1078,6 +1116,14 @@ def draw_page_margin_boxes(
     pdf.c_margin = 0
     for page_idx in range(total_pages):
         pdf.page = page_idx + 1
+        # FPDF caches state per page-insertion but often misses manual
+        # page switching. Invalidate trackers to force re-emission.
+        pdf.font_family = None
+        pdf.draw_color = None
+        pdf.fill_color = None
+        pdf.text_color = None
+        pdf.line_width = -1.0
+
         page_name = "default"
         if page_names and page_idx in page_names:
             page_name = page_names[page_idx]

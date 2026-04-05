@@ -418,7 +418,7 @@ def _layout_block_children(
     if display == "flex":
         from .flex import layout_flex_context
 
-        return layout_flex_context(
+        flex_y, flex_page = layout_flex_context(
             box,
             content_x,
             content_y,
@@ -427,9 +427,10 @@ def _layout_block_children(
             root_font_size=root_font_size,
             current_page_name=current_page_name,
             page_rules=page_rules,
-        ), current_page_name
+        )
+        return flex_y, flex_page
 
-    if float_manager is None:
+    if float_manager is None or is_root:
         float_manager = FloatManager()
 
     from ..page import get_resolved_margins
@@ -469,13 +470,10 @@ def _layout_block_children(
 
         # If we are in the main document flow (ICB) AND at a page boundary,
         # update horizontal baselines to match the current page's margins.
-        if pos_cb and pos_cb.is_icb:
-            # Only update if we actually hit a page boundary or start
-            if current_border_box_bottom % PAGE_HEIGHT < mt + 1.0:
-                current_content_x = ml
-                current_cb_w = PAGE_WIDTH - ml - mr
-
+        if pos_cb and getattr(box, "position", "static") == "static":
             # Vertical Snapping: Ensure content does not start above top margin.
+            # Phase 15: Always snap to margin if we are at or below a page boundary,
+            # even for nested BFCs, to ensure content doesn't bleed into headers.
             local_start_y = current_border_box_bottom % PAGE_HEIGHT
             if local_start_y < mt:
                 # Snap to current page's top margin
@@ -695,6 +693,17 @@ def _layout_block_children(
                 else:
                     target_x = current_content_x
 
+                # Phase 15: Establish a new FloatManager for BFCs (flex, tables, etc.)
+                # to prevent property leakage from the parent context.
+                is_child_bfc = (
+                    child_style.get("display", "block").strip().lower()
+                    in ("flex", "inline-block", "table-cell")
+                    or child_box.float_mode != "none"
+                    or child_box.position != "static"
+                )
+
+                child_float_manager = FloatManager() if is_child_bfc else float_manager
+
                 _, current_page_name = layout_block_context(
                     child_box,
                     target_x,
@@ -706,9 +715,7 @@ def _layout_block_children(
                     page_map=page_map,
                     page_rules=page_rules,
                     is_root=False,
-                    float_manager=FloatManager()
-                    if child_box.float_mode != "none"
-                    else float_manager,
+                    float_manager=child_float_manager,
                 )
 
             # If the child was a float, add it to manager (don't advance flow)

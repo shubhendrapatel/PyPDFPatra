@@ -149,6 +149,14 @@ class HTML:
                 pdf._suppress_page_jump = True
                 for page_idx in range(total_pages):
                     pdf.page = page_idx + 1
+                    # FPDF caches state per page-insertion but often misses manual
+                    # page switching. Invalidate trackers to force re-emission.
+                    pdf.font_family = None
+                    pdf.draw_color = None
+                    pdf.fill_color = None
+                    pdf.text_color = None
+                    pdf.line_width = -1.0
+
                     draw_boxes(
                         pdf,
                         fixed_boxes,

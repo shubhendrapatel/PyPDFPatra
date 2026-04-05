@@ -9,6 +9,7 @@ from __future__ import annotations
 from pypdfpatra.engine.tree import AnonymousBlockBox, Box
 
 from .block import PosCB, layout_block_context
+from .inline import shift_box
 
 
 def _get_intrinsic_width(box: Box) -> float:
@@ -76,7 +77,7 @@ def layout_flex_context(
     root_font_size: float = 12.0,
     current_page_name: str = "default",
     page_rules: list | None = None,
-) -> float:
+) -> tuple[float, str]:
     """
     Lays out children in a flex container.
     """
@@ -171,7 +172,7 @@ def _layout_flex_row(
         elif basis == "auto":
             style_w = child_style.get("width", "auto")
             if style_w == "auto":
-                layout_block_context(
+                _, current_page_name = layout_block_context(
                     child_box,
                     0,
                     0,
@@ -183,7 +184,7 @@ def _layout_flex_row(
                 )
                 child_box.w = _get_intrinsic_width(child_box)
             else:
-                layout_block_context(
+                _, current_page_name = layout_block_context(
                     child_box,
                     0,
                     0,
@@ -242,7 +243,7 @@ def _layout_flex_row(
 
         # Re-layout at final width
         for c in line:
-            layout_block_context(
+            _, current_page_name = layout_block_context(
                 c,
                 0,
                 0,
@@ -284,10 +285,29 @@ def _layout_flex_row(
                 config["lh"] += extra_per_line
 
     # Step 4: Final positioning
-    from .inline import shift_box
+    from pypdfpatra.defaults import PAGE_HEIGHT
+    from pypdfpatra.engine.page import get_resolved_margins
 
     for config in line_configs:
         items, lh, lw = config["items"], config["lh"], config["lw"]
+
+        # Phase 15: Predictive Break - If the entire line doesn't fit, move to next page
+        current_page_idx = int(curr_y / PAGE_HEIGHT)
+        _, mb, _, _ = get_resolved_margins(page_rules, current_page_idx, current_page_name)
+        page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
+
+        if curr_y + lh > page_boundary:
+             target_page_idx = current_page_idx + 1
+             next_mt, _, next_ml, next_mr = get_resolved_margins(
+                 page_rules, target_page_idx, current_page_name
+             )
+             curr_y = target_page_idx * PAGE_HEIGHT + next_mt
+             # Update content_x for the new page if it's the root/ICB flow
+             if pos_cb and getattr(pos_cb, "is_icb", False):
+                 from pypdfpatra.defaults import PAGE_WIDTH
+                 content_x = next_ml
+                 cb_w = PAGE_WIDTH - next_ml - next_mr
+
         curr_x = content_x
         item_space = 0.0
         rem_w = cb_w - lw
@@ -333,7 +353,7 @@ def _layout_flex_row(
                 if isinstance(c, AnonymousBlockBox):
                     from .inline import layout_inline_context
 
-                    layout_inline_context(
+                    _, current_page_name = layout_inline_context(
                         c,
                         c.x,
                         c.y,
@@ -344,7 +364,7 @@ def _layout_flex_row(
                         page_rules=page_rules,
                     )
                 else:
-                    layout_block_context(
+                    _, current_page_name = layout_block_context(
                         c,
                         curr_x,
                         curr_y + y_off,
@@ -360,7 +380,7 @@ def _layout_flex_row(
             curr_x += _get_outer_width(c) + item_space
         curr_y += lh + line_space
 
-    return curr_y
+    return curr_y, current_page_name
 
 
 def _layout_flex_column(
@@ -375,14 +395,14 @@ def _layout_flex_column(
     root_font_size,
     current_page_name,
     page_rules,
-):
+) -> tuple[float, str]:
     justify_content = style.get("justify-content", "flex-start").strip().lower()
     align_items = style.get("align-items", "stretch").strip().lower()
 
     # Pass 1: Measure
     curr_y = content_y
     for c in flow_children:
-        layout_block_context(
+        _, current_page_name = layout_block_context(
             c,
             content_x,
             curr_y,
@@ -439,7 +459,7 @@ def _layout_flex_column(
             pl = getattr(c, "padding_left", 0)
             pr = getattr(c, "padding_right", 0)
             c.w = cb_w - (ml + mr + bl + br + pl + pr)
-            layout_block_context(
+            _, current_page_name = layout_block_context(
                 c,
                 content_x,
                 c.y,
@@ -453,7 +473,7 @@ def _layout_flex_column(
             )
         else:
             # Re-layout to ensure height is correct (if not already stretched)
-            layout_block_context(
+            _, current_page_name = layout_block_context(
                 c,
                 content_x,
                 c.y,
@@ -475,4 +495,4 @@ def _layout_flex_column(
             if dx > 0:
                 shift_box(c, dx, 0)
 
-    return content_y + max(total_h, container_fixed_h)
+    return content_y + max(total_h, container_fixed_h), current_page_name
