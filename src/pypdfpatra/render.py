@@ -808,6 +808,8 @@ def draw_boxes(
     Recursively iterates through the W3C Box Tree (Render Tree)
     and paints the boxes onto the PDF.
     """
+    # Use zero character margin for exact coordinate matching with our layout engine.
+    pdf.c_margin = 0
     if string_map is None:
         string_map = {}
 
@@ -922,28 +924,34 @@ def draw_boxes(
             page_rules=page_rules,
             page_names=page_names,
         )
-
         # Handle string-set (Phase 11 Named Strings)
         string_set = style.get("string-set")
         if string_set:
-            # Format: name content()
-            # Simplified: name content()
+            # Format: name content() OR name "literal"
             import re
 
-            match = re.search(r"(\w+)\s+content\(", string_set)
+            match = re.search(r"(\w+)\s+(content\(\)|(['\"]).*?\3)", string_set)
             if match:
                 sname = match.group(1)
-                # Extract text content from this box
-                text_content = ""
-                box_stack = [box]
-                while box_stack:
-                    curr = box_stack.pop()
-                    if isinstance(curr, TextBox):
-                        text_content += curr.text_content
-                    if hasattr(curr, "children"):
-                        box_stack.extend(reversed(curr.children))
+                val_raw = match.group(2)
 
-                page_idx = int(border_box_y / PAGE_HEIGHT)
+                if val_raw == "content()":
+                    text_content = ""
+                    box_stack = [box]
+                    while box_stack:
+                        curr = box_stack.pop()
+                        if isinstance(curr, TextBox):
+                            text_content += curr.text_content
+                        if hasattr(curr, "children"):
+                            box_stack.extend(reversed(curr.children))
+                else:
+                    text_content = val_raw
+                    for q in ('"', "'", "“", "”", "‘", "’"):
+                        text_content = text_content.replace(q, "")
+
+                # Assign to page with a 1.0pt offset to ensure boundary elements
+                # (like resets at the bottom of Page 1) are caught.
+                page_idx = max(0, int((border_box_y - 1.0) / PAGE_HEIGHT))
                 if page_idx not in string_map:
                     string_map[page_idx] = {}
                 string_map[page_idx][sname] = text_content
@@ -1067,6 +1075,7 @@ def draw_page_margin_boxes(
         string_map = {}  # Maps page_idx -> {string_name: value}
 
     pdf._suppress_page_jump = True
+    pdf.c_margin = 0
     for page_idx in range(total_pages):
         pdf.page = page_idx + 1
         page_name = "default"
@@ -1112,9 +1121,6 @@ def draw_page_margin_boxes(
             for target_id_raw in target_counter_matches:
                 target_id = target_id_raw.strip("#'\" ")
                 if anchor_map and target_id in anchor_map:
-                    # In fpdf2, link destination doesn't easily expose page number
-                    # But we stored it in register_anchors!
-                    # Let's fix register_anchors to store (link_id, page_idx)
                     val = anchor_map[target_id]
                     if isinstance(val, tuple):
                         replacement = str(val[1] + 1)
@@ -1130,7 +1136,9 @@ def draw_page_margin_boxes(
                         f"target-counter({target_id_raw}, page)", "??"
                     )
 
-            content = content.strip("\"'")
+            # Cleanup quotes while preserving spaces (e.g. "Page " 1 -> Page 1)
+            for q in ('"', "'", "“", "”", "‘", "’"):
+                content = content.replace(q, "")
 
             # Simplified positioning for common margin boxes
             x, y, w, h = 0, 0, 0, 0

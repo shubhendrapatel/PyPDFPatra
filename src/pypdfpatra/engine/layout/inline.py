@@ -435,6 +435,15 @@ def _process_text_box(
 
             if token.isspace():
                 if current_line_width > 0 and not current_line_ends_with_space:
+                    # Clear TextBox for spaces so they exist in the PDF stream
+                    # but have no height to avoid shifting baselines/borders.
+                    s_box = TextBox(text_content=" ", node=child.node)
+                    s_box.w = space_width
+                    s_box.h = 0.0
+                    s_box.x = line_x + current_line_width
+                    s_box.y = 0.0
+                    current_line_boxes.append((s_box, s_box.w, s_box.h))
+                    
                     current_line_width += space_width
                     current_line_ends_with_space = True
                 continue
