@@ -83,6 +83,7 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 - **Min/Max Dimensions**: `min-width`, `max-width`, `min-height`, `max-height`.
 - **Vertical Alignment**: Full `vertical-align` support (top, middle, bottom, etc.) in IFC and Tables.
 - **Overflow & Clipping**: `overflow: hidden / clip` support for box boundaries.
+- **Horizontal Margin Clipping**: Enforce Left/Right margins in `render.py` for all in-flow elements to prevent overlap with side margin boxes. (⬜ Deferred)
 - **Text & Lists**: `text-indent`, `word-spacing`, and `list-style-position`.
 - **Table Polish**: `caption-side: bottom` and `visibility: collapse`.
 

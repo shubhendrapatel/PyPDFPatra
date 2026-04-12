@@ -5,6 +5,7 @@ dependencies = [
     "tinycss2", # For CSS parsing
     "pillow",   # For image handling
     "fpdf2",    # MVP PDF Rendering backend
+    "pyphen"
 ]
 
 [project.optional-dependencies]
@@ -30,7 +31,7 @@ compile_args = ["-O3"]
 # must remain as pure-Python since they subclass Python-stdlib classes.
 [tool.hatch.build.targets.wheel.hooks.cython.options.files]
 targets = [
-    "*/engine/*.pyx",
+    "*/src/pypdfpatra/engine/*.pyx",
 ]
 
 [tool.ruff]
