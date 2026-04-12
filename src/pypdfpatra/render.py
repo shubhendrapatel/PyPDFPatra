@@ -261,12 +261,19 @@ def _draw_background(
 
             # Clip against page boundaries (top/bottom margins)
             if not skip_clipping:
-                if local_y < mt:
-                    local_h -= mt - local_y
-                    local_y = mt
+                is_in_flow = style.get("position", "static") not in (
+                    "absolute",
+                    "fixed",
+                )
+                limit_top = mt if is_in_flow else 0.0
+                limit_bottom = (PAGE_HEIGHT - mb) if is_in_flow else PAGE_HEIGHT
 
-                if local_y + local_h > PAGE_HEIGHT - mb:
-                    local_h = (PAGE_HEIGHT - mb) - local_y
+                if local_y < limit_top:
+                    local_h -= limit_top - local_y
+                    local_y = limit_top
+
+                if local_y + local_h > limit_bottom:
+                    local_h = limit_bottom - local_y
 
             if local_h > 0:
                 pdf.rect(
@@ -368,21 +375,31 @@ def _draw_borders(
             pdf.set_line_width(b_w)
 
             # Line coordinates relative to this page
-            p_y1 = line_y1 - (p * PAGE_HEIGHT)
-            p_y2 = line_y2 - (p * PAGE_HEIGHT)
+            if skip_clipping:
+                p_y1 = line_y1 % PAGE_HEIGHT
+                p_y2 = line_y2 % PAGE_HEIGHT
+            else:
+                p_y1 = line_y1 - (p * PAGE_HEIGHT)
+                p_y2 = line_y2 - (p * PAGE_HEIGHT)
 
             # Clipping vertical fragments
             if not skip_clipping:
                 mt, mb, ml, mr = _get_page_margins(pdf, p, page_rules, page_names)
+                is_in_flow = style.get("position", "static") not in (
+                    "absolute",
+                    "fixed",
+                )
+                limit_top = mt if is_in_flow else 0.0
+                limit_bottom = (PAGE_HEIGHT - mb) if is_in_flow else PAGE_HEIGHT
 
-                if p_y1 < mt:
-                    p_y1 = mt
-                if p_y2 < mt:
-                    p_y2 = mt
-                if p_y1 > PAGE_HEIGHT - mb:
-                    p_y1 = PAGE_HEIGHT - mb
-                if p_y2 > PAGE_HEIGHT - mb:
-                    p_y2 = PAGE_HEIGHT - mb
+                if p_y1 < limit_top:
+                    p_y1 = limit_top
+                if p_y2 < limit_top:
+                    p_y2 = limit_top
+                if p_y1 > limit_bottom:
+                    p_y1 = limit_bottom
+                if p_y2 > limit_bottom:
+                    p_y2 = limit_bottom
             else:
                 # Still need mt/mb if we want to call it, but let's just skip
                 pass
@@ -688,6 +705,13 @@ def _draw_text(
             _ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
         local_y = content_y - (page_idx * PAGE_HEIGHT)
 
+        # Phase 15: Margin clipping for in-flow text
+        is_in_flow = style.get("position", "static") not in ("absolute", "fixed")
+        if is_in_flow:
+            mt, mb, _, _ = _get_page_margins(pdf, page_idx, page_rules, page_names)
+            if local_y < mt or local_y + box.h > PAGE_HEIGHT - mb:
+                return
+
     color_str = style.get("color", DEFAULT_COLOR)
     rgb = parse_color(color_str)
     r, g, b = rgb if rgb else (0, 0, 0)
@@ -811,6 +835,13 @@ def _draw_image(
     else:
         _ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
         local_y = content_y - (page_idx * PAGE_HEIGHT)
+
+        # Phase 15: Margin clipping for in-flow images
+        is_in_flow = style.get("position", "static") not in ("absolute", "fixed")
+        if is_in_flow:
+            mt, mb, _, _ = _get_page_margins(pdf, page_idx, page_rules, page_names)
+            if local_y < mt or local_y + box.h > PAGE_HEIGHT - mb:
+                return
 
     try:
         pdf.image(name=img_src, x=content_x, y=local_y, w=box.w, h=box.h)
