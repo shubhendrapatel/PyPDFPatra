@@ -12,7 +12,6 @@ from __future__ import annotations
 import math
 
 from pypdfpatra.defaults import DEFAULT_MARGIN_TOP, PAGE_HEIGHT
-from pypdfpatra.engine.layout.inline import shift_box
 from pypdfpatra.engine.styling.utils import parse_css_length, parse_font_size
 from pypdfpatra.engine.tree import (
     AnonymousBlockBox,
@@ -25,78 +24,22 @@ from pypdfpatra.engine.tree import (
 )
 
 from .common import PosCB
+from .floats import FloatManager
+from .positioning import (
+    get_outer_height as _get_outer_height,
+    get_outer_width as _get_outer_width,
+    layout_positioned_children as _layout_positioned_children,
+)
 
-# Context for positioning relative ancestors
-
-
-class FloatManager:
-    def __init__(self):
-        self.floats = []
-
-    def add_float(self, box: Box):
-        self.floats.append(box)
-
-    def get_clearance_y(self, clear_mode: str) -> float:
-        if clear_mode == "none":
-            return 0.0
-        max_y = 0.0
-        for f in self.floats:
-            # Calculate the bottom edge of the float's margin box
-            val = (
-                f.y
-                + f.h
-                + getattr(f, "padding_bottom", 0.0)
-                + getattr(f, "border_bottom", 0.0)
-                + getattr(f, "margin_bottom", 0.0)
-            )
-            if clear_mode == "both":
-                max_y = max(max_y, val)
-            elif clear_mode == "left" and f.float_mode == "left":
-                max_y = max(max_y, val)
-            elif clear_mode == "right" and f.float_mode == "right":
-                max_y = max(max_y, val)
-        return max_y
-
-    def get_line_geometry(
-        self, y: float, h: float, cb_x: float, cb_w: float
-    ) -> tuple[float, float]:
-        """Returns (line_x, line_w) avoiding all active floats at the given Y range."""
-        line_left = cb_x
-        line_right = cb_x + cb_w
-
-        for f in self.floats:
-            # f.x, f.y are Margin Box origins.
-            # Calculate total margin box width and height.
-            m_l = getattr(f, "margin_left", 0.0)
-            b_l = getattr(f, "border_left", 0.0)
-            p_l = getattr(f, "padding_left", 0.0)
-            m_r = getattr(f, "margin_right", 0.0)
-            b_r = getattr(f, "border_right", 0.0)
-            p_r = getattr(f, "padding_right", 0.0)
-            m_t = getattr(f, "margin_top", 0.0)
-            b_t = getattr(f, "border_top", 0.0)
-            p_t = getattr(f, "padding_top", 0.0)
-            m_b = getattr(f, "margin_bottom", 0.0)
-            b_b = getattr(f, "border_bottom", 0.0)
-            p_b = getattr(f, "padding_bottom", 0.0)
-
-            f_total_w = m_l + b_l + p_l + f.w + p_r + b_r + m_r
-            f_total_h = m_t + b_t + p_t + f.h + p_b + b_b + m_b
-
-            f_top = f.y
-            f_bottom = f.y + f_total_h
-
-            if not (f_bottom <= y or f_top >= y + h):
-                if f.float_mode == "left":
-                    # Right edge of the left float's margin box
-                    f_right_edge = f.x + f_total_w
-                    line_left = max(line_left, f_right_edge)
-                elif f.float_mode == "right":
-                    # Left edge of the right float's margin box
-                    f_left_edge = f.x
-                    line_right = min(line_right, f_left_edge)
-
-        return line_left, max(0.0, line_right - line_left)
+__all__ = [
+    "FloatManager",
+    "layout_block_context",
+    "_get_outer_height",
+    "_get_outer_width",
+    "_layout_positioned_children",
+    "_parse_length",
+    "_resolve_box_geometry",
+]
 
 
 def _parse_length(
@@ -973,140 +916,3 @@ def layout_block_context(
     )
 
     return current_border_box_bottom, current_page_name
-
-
-def _get_outer_width(box: Box) -> float:
-    """Returns the total horizontal space occupied by a box (margin-box width)."""
-    return (
-        getattr(box, "margin_left", 0.0)
-        + getattr(box, "border_left", 0.0)
-        + getattr(box, "padding_left", 0.0)
-        + box.w
-        + getattr(box, "padding_right", 0.0)
-        + getattr(box, "border_right", 0.0)
-        + getattr(box, "margin_right", 0.0)
-    )
-
-
-def _get_outer_height(box: Box) -> float:
-    """Returns the total vertical space occupied by a box (margin-box height)."""
-    return (
-        getattr(box, "margin_top", 0.0)
-        + getattr(box, "border_top", 0.0)
-        + getattr(box, "padding_top", 0.0)
-        + box.h
-        + getattr(box, "padding_bottom", 0.0)
-        + getattr(box, "border_bottom", 0.0)
-        + getattr(box, "margin_bottom", 0.0)
-    )
-
-
-def _layout_positioned_children(
-    box: Box,
-    pos_cb: PosCB,
-    root_font_size: float = 12.0,
-    current_page_name: str = "default",
-    page_rules: list | None = None,
-):
-    """Lays out absolute/fixed boxes that belong to this containing block context."""
-    for child_box in box.children:
-        if child_box.position not in ("absolute", "fixed"):
-            continue
-
-        child_style = getattr(child_box.node, "style", {}) if child_box.node else {}
-        _resolve_box_geometry(
-            child_box,
-            pos_cb.w,
-            child_style,
-            pos_cb=pos_cb,
-            root_font_size=root_font_size,
-        )
-
-        import math
-
-        # Simplified Absolute positioning:
-        # If position is absolute, coordinates are relative to the
-        # containing block (this box).
-        # In this implementation, we apply it relative to the
-        # container's top-left.
-
-        if child_box.position == "fixed":
-            from pypdfpatra.defaults import PAGE_WIDTH
-
-            # Fixed is relative to page (standard viewport)
-            ref_x = 0.0
-            ref_y = int(box.y / PAGE_HEIGHT) * PAGE_HEIGHT
-            ref_w = PAGE_WIDTH
-            ref_h = PAGE_HEIGHT
-        else:
-            ref_x, ref_y, ref_w, ref_h = pos_cb.x, pos_cb.y, pos_cb.w, pos_cb.h
-
-        # Update pos_cb for absolute/fixed layout context to prevent root width reset
-        cb_for_child = PosCB(ref_x, ref_y, ref_w, ref_h)
-
-        init_x = ref_x
-        init_y = ref_y
-
-        # Handle X (initial guessed X)
-        if not math.isnan(child_box.left):
-            init_x = ref_x + child_box.left
-        elif not math.isnan(child_box.right):
-            # Account for full margin-box width
-            init_x = ref_x + ref_w - _get_outer_width(child_box) - child_box.right
-        else:
-            init_x = ref_x
-
-        # Handle Y (initial guessed Y)
-        if not math.isnan(child_box.top):
-            init_y = ref_y + child_box.top
-        elif not math.isnan(child_box.bottom):
-            # Account for full margin-box height
-            init_y = ref_y + ref_h - _get_outer_height(child_box) - child_box.bottom
-        else:
-            init_y = ref_y
-
-        if child_box.__class__.__name__ == "TableBox":
-            from .table import layout_table_context
-
-            layout_table_context(
-                child_box,
-                init_x,
-                init_y,
-                child_box.w,
-                root_font_size=root_font_size,
-                current_page_name=current_page_name,
-                page_rules=page_rules,
-                pos_cb=cb_for_child,
-            )
-        elif child_box.__class__.__name__ == "ImageBox":
-            child_box.x = init_x
-            child_box.y = init_y
-            child_box.h = child_box.image_h * (child_box.w / child_box.image_w)
-        else:
-            layout_block_context(
-                child_box,
-                init_x,
-                init_y,
-                child_box.w,
-                pos_cb=cb_for_child,
-                root_font_size=root_font_size,
-                current_page_name=current_page_name,
-                page_rules=page_rules,
-                is_root=False,  # Fixed/absolute nested children are not document root
-            )
-
-        # Post-layout adjustment for right/bottom
-        dx = 0.0
-        dy = 0.0
-        if not math.isnan(child_box.right) and math.isnan(child_box.left):
-            # Re-calculate correct X now that width is definitely known
-            target_x = ref_x + ref_w - _get_outer_width(child_box) - child_box.right
-            dx = target_x - child_box.x
-
-        if not math.isnan(child_box.bottom) and math.isnan(child_box.top):
-            # Re-calculate correct Y now that height is definitely known
-            target_y = ref_y + ref_h - _get_outer_height(child_box) - child_box.bottom
-            dy = target_y - child_box.y
-
-        if dx != 0 or dy != 0:
-            shift_box(child_box, dx, dy)

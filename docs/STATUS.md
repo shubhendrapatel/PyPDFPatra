@@ -150,6 +150,8 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 | `src/pypdfpatra/engine/styling/transform_matrix.py` | Converts transform functions to PDF affine matrices and composes them |
 | `src/pypdfpatra/engine/layout/box_generator.py` | **Render Tree** — converts DOM `Node` tree → W3C `Box` subclasses via `display` |
 | `src/pypdfpatra/engine/layout/block.py` | **Block Formatting Context (BFC)** — vertical stacking, W3C width/height math, margin collapsing |
+| `src/pypdfpatra/engine/layout/floats.py` | **Float & Clearance Manager** — active float tracking and IFC line-geometry narrowing |
+| `src/pypdfpatra/engine/layout/positioning.py` | **Positioned Layout** — `position: absolute` and `position: fixed` placement |
 | `src/pypdfpatra/engine/layout/inline.py` | **Inline Formatting Context (IFC)** — horizontal text flow, line boxes, cached hyphenation |
 | `src/pypdfpatra/engine/layout/table.py` | **Table Formatting Context (TFC)** — dynamic column widths, cell alignment, repeating `<thead>` |
 | `src/pypdfpatra/engine/layout/flex.py` | **Flex Formatting Context** — row/column flow, `justify-content`, `align-items` |
