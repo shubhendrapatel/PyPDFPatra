@@ -10,7 +10,6 @@ from typing import List
 
 import tinycss2
 
-from pypdfpatra.engine.font_metrics import FontMetrics
 from pypdfpatra.engine.page import parse_page_rule
 from pypdfpatra.engine.styling.matcher import PreprocessedRule
 from pypdfpatra.engine.tree import Node
@@ -107,6 +106,8 @@ def _register_font_face(rule: tinycss2.ast.AtRule, base_url: str):
                 fpdf_style += "I"
 
             try:
+                from pypdfpatra.engine.font_metrics import FontMetrics
+
                 FontMetrics.get_instance().register_font(
                     font_family.lower(), fpdf_style, font_path
                 )
