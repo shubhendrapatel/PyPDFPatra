@@ -56,7 +56,7 @@ def register_anchors(
 
             node_id = getattr(box.node, "props", {}).get("id")
             if node_id and node_id not in anchor_map:
-                border_box_y = (box.y + curr_dy) + box.margin_top
+                border_box_y = (box.y + curr_dy) + getattr(box, "margin_top", 0.0)
                 page_idx = int(border_box_y / PAGE_HEIGHT)
                 local_y = border_box_y - (page_idx * PAGE_HEIGHT)
 

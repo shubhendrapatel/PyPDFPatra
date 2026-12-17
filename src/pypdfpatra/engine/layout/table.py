@@ -123,11 +123,16 @@ def layout_table_context(
 
     def _get_text_nodes(n: Box) -> list:
         res = []
+
         if n.__class__.__name__ == "TextBox":
             res.append(n)
-        for c in n.children:
-            if isinstance(c, Box):
-                res.extend(_get_text_nodes(c))
+
+        # Leaf boxes (e.g. TextBox) set children=None to save memory.
+        if n.children:
+            for c in n.children:
+                if isinstance(c, Box):
+                    res.extend(_get_text_nodes(c))
+
         return res
 
     def _compute_cell_intrinsic_width(cell: TableCellBox):

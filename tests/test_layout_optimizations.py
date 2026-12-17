@@ -1,7 +1,12 @@
+import sys
+
 from pypdfpatra.api import build_tree
 from pypdfpatra.engine import (
     AnonymousBlockBox,
+    BlockBox,
+    Box,
     LineBox,
+    StyledBox,
     TextBox,
     apply_styles,
     generate_box_tree,
@@ -68,3 +73,16 @@ def test_inline_layout_preserves_separate_runs_for_different_inline_nodes():
     line = div_box.children[0].children[0]
     # 3 distinct DOM text nodes: "Normal ", "Bold", " Normal"
     assert len(line.children) >= 3
+
+
+def test_lean_cython_box_hierarchy_footprint():
+    tb = TextBox("hello")
+    lb = LineBox()
+    bb = BlockBox()
+
+    assert isinstance(tb, Box) and not isinstance(tb, StyledBox)
+    assert isinstance(lb, Box) and not isinstance(lb, StyledBox)
+    assert isinstance(bb, StyledBox)
+    assert tb.children is None
+    assert sys.getsizeof(tb) < sys.getsizeof(bb)
+    assert sys.getsizeof(lb) < sys.getsizeof(bb)

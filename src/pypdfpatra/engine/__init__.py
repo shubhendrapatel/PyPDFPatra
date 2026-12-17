@@ -27,6 +27,7 @@ from .tree import (
     InlineBox,
     LineBox,
     Node,
+    StyledBox,
     TableBox,
     TableCellBox,
     TableRowBox,
@@ -36,6 +37,7 @@ from .tree import (
 
 __all__ = [
     "Box",
+    "StyledBox",
     "Node",
     "BlockBox",
     "InlineBox",

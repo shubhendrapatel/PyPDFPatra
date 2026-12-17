@@ -197,7 +197,7 @@ def draw_boxes(
                         curr = box_stack.pop()
                         if curr.box_type == BOX_TYPE_TEXT:
                             text_content += curr.text_content
-                        if hasattr(curr, "children"):
+                        if getattr(curr, "children", None):
                             box_stack.extend(reversed(curr.children))
                 else:
                     text_content = val_raw

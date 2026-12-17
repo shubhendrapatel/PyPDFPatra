@@ -119,6 +119,10 @@ def generate_box_tree(
     # This prevents redundant parse_font() calls in hot loops.
     box.computed_font = parse_font(style)
 
+    # Leaf text boxes have no children, markers, pseudos, positioning, or transforms
+    if tag == "#text":
+        return box
+
     # Process children, keeping track of list items for ol/ul tags
     child_li_counter = 1
     if tag == "ol" or tag == "ul":

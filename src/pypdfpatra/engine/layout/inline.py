@@ -159,11 +159,15 @@ def _flatten_inline(boxes: list[Box], parent_inline=None) -> list[Box]:
 
 
 def shift_box(b: Box, dx: float, dy: float) -> None:
-    """Recursively shifts a box and its children."""
+    """Recursively shift a box and all of its descendants by (dx, dy)."""
     b.x += dx
     b.y += dy
-    for c in getattr(b, "children", []):
-        shift_box(c, dx, dy)
+
+    # Leaf boxes (TextBox, ImageBox, MarkerBox) store children=None.
+    children = getattr(b, "children", None)
+    if children:
+        for child in children:
+            shift_box(child, dx, dy)
 
 
 def _commit_line(

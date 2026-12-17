@@ -5,22 +5,36 @@ Cython header file defining the core data structures for the PyPDFPatra engine.
 These C-level extension types provide high-performance foundations for the
 HTML DOM and CSS Box Model.
 
-Design note: Box attributes are flat `cdef public double` fields rather than
-nested C-structs. Nested C-structs inside `cdef class` are inaccessible from
-Python when objects are stored in and retrieved from Python lists, causing
-Access Violation crashes. Flat attributes are always safely accessible.
+Design note:
+- ``Box`` carries only minimal geometry (x, y, w, h) and dispatch metadata so
+  high-volume leaf/line boxes (``TextBox``, ``LineBox``) stay compact in memory.
+- ``StyledBox`` extends ``Box`` with full CSS box-model spacing, positioning,
+  float/clearance, and transform fields.
+- Attributes are flat ``cdef public double`` fields rather than nested C-structs
+  so Python list/attribute access remains safe and fast.
 """
 
 
-# Box: Represents a rendered geometry unit for one node in the PDF layout.
+# Box: Lean geometry unit for high-volume boxes (TextBox, LineBox).
 # All coordinates and sizes are in PDF points.
 cdef class Box:
-    # Content box geometry (inner dimensions, after margin + padding)
     cdef public double x
     cdef public double y
     cdef public double w
     cdef public double h
 
+    cdef public list children
+    cdef public object node  # Reference back to the DOM Node
+
+    # Pre-calculated font metrics (family, fpdf_style, size)
+    cdef public object computed_font
+
+    # Fast dispatch type flag (1: Block, 2: Inline, 3: Text, 4: Line, 5: Image, 6: Table, etc.)
+    cdef public int box_type
+
+
+# StyledBox: Full CSS Box Model geometry + positioning + transforms.
+cdef class StyledBox(Box):
     # CSS Box Model spacing
     cdef public double margin_top
     cdef public double margin_right
@@ -37,11 +51,7 @@ cdef class Box:
     cdef public double border_bottom
     cdef public double border_left
 
-    # Render Tree Structure
-    cdef public list children
-    cdef public object node  # Reference back to the DOM Node
-
-    # Positioning (Phase 9)
+    # Positioning & Floats
     cdef public str position
     cdef public double top
     cdef public double right
@@ -51,56 +61,63 @@ cdef class Box:
     cdef public str page_name
     cdef public str float_mode
     cdef public str clear_mode
-    
+
     # Stores PDF affine transformation matrix [a, b, c, d, e, f] or None
     cdef public list transform_matrix
-    
-    # Pre-calculated font metrics (family, fpdf_style, size)
-    cdef public object computed_font
-    
-    # Fast dispatch type flag (1: Block, 2: Inline, 3: Text, 4: Line, 5: Image, 6: Table, etc.)
-    cdef public int box_type
 
-cdef class BlockBox(Box):
+
+cdef class BlockBox(StyledBox):
     pass
-    
+
+
 cdef class AnonymousBlockBox(BlockBox):
     pass
 
-cdef class InlineBox(Box):
+
+cdef class InlineBox(StyledBox):
     # List of background regions: each region is a tuple (x, y, w, h)
     # Calculated after line layout to support background-color
     cdef public list _inline_bg_regions
 
-cdef class InlineBlockBox(Box):
+
+cdef class InlineBlockBox(StyledBox):
     pass
+
 
 cdef class LineBox(Box):
     pass
 
-cdef class MarkerBox(Box):
+
+cdef class MarkerBox(StyledBox):
     cdef public str text_content
 
-cdef class TableBox(Box):
+
+cdef class TableBox(StyledBox):
     cdef public list thead_rows
 
-cdef class TableRowGroupBox(Box):
+
+cdef class TableRowGroupBox(StyledBox):
     pass
 
-cdef class TableRowBox(Box):
+
+cdef class TableRowBox(StyledBox):
     pass
 
-cdef class TableCellBox(Box):
+
+cdef class TableCellBox(StyledBox):
     pass
 
-cdef class ImageBox(Box):
+
+cdef class ImageBox(StyledBox):
     cdef public str img_src
     cdef public float image_w
     cdef public float image_h
     cdef public str alt_text
 
+
 cdef class TextBox(Box):
     cdef public str text_content
+
 
 # Node: Represents a single element in the parsed HTML/DOM tree.
 cdef class Node:
@@ -108,6 +125,6 @@ cdef class Node:
     cdef public dict props
     cdef public list children
     cdef public dict style
-    cdef public list boxes   # A Node can map to multiple Box objects.
+    cdef public list boxes   # Optional/lazy (None by default)
     cdef public dict pseudos # Maps pseudo-names (e.g. 'before') to style dicts
     cdef public object parent

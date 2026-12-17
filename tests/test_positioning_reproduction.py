@@ -70,7 +70,7 @@ def test_absolute_containing_block():
     def find_abs_box(box):
         if getattr(box, "position", None) == "absolute":
             return box
-        for child in getattr(box, "children", []):
+        for child in getattr(box, "children", None) or ():
             found = find_abs_box(child)
             if found:
                 return found

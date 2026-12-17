@@ -60,8 +60,8 @@ def draw_text(
                 f"target-counter({target_id_raw}, page)", replacement
             )
 
-    content_x = border_box_x + border_left + box.padding_left
-    content_y = border_box_y + border_top + box.padding_top
+    content_x = border_box_x + border_left + getattr(box, "padding_left", 0.0)
+    content_y = border_box_y + border_top + getattr(box, "padding_top", 0.0)
 
     page_idx = int(content_y / PAGE_HEIGHT)
     is_fixed = style.get("position", "static") == "fixed"
