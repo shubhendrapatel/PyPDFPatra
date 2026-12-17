@@ -40,13 +40,14 @@ def test_margin_collapse():
 
     assert isinstance(div1, BlockBox)
 
-    # W3C math: box.y is margin box origin. Background starts at y + margin_top
-    # Background ends at y + margin_top + padding_top + h + padding_bottom
+    # box.y is Content Box origin (post-margin/border/padding).
+    # Border/background box starts at y - padding_top - border_top
+    # and ends at y + h + padding_bottom + border_bottom.
     def get_bg_top(box):
-        return box.y + box.margin_top
+        return box.y - box.padding_top - box.border_top
 
     def get_bg_bottom(box):
-        return box.y + box.margin_top + box.padding_top + box.h + box.padding_bottom
+        return box.y + box.h + box.padding_bottom + box.border_bottom
 
     bottom_of_div1 = get_bg_bottom(div1)
     top_of_div2 = get_bg_top(div2)

@@ -98,7 +98,7 @@ def test_stacking_order():
     original_draw_bg = render._draw_background
     order = []
 
-    def mocked_draw_bg(pdf, style, x, y, w, h):
+    def mocked_draw_bg(pdf, style, x, y, w, h, **kwargs):
         bg = style.get("background-color")
         if bg in ("blue", "red"):
             order.append(bg)
@@ -109,12 +109,7 @@ def test_stacking_order():
     finally:
         render._draw_background = original_draw_bg
 
-    print(f"Paint Order (by background color): {order}")
-
-    if order == ["red", "blue"]:
-        print("SUCCESS: Positioned box is on top (paints last).")
-    else:
-        print(f"FAILURE: Incorrect paint order: {order}")
+    assert order == ["red", "blue"], f"Incorrect paint order: {order}"
 
 
 if __name__ == "__main__":
