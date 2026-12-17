@@ -4,7 +4,10 @@ pypdfpatra.html
 The public WeasyPrint-style API for PyPDFPatra.
 """
 
+from __future__ import annotations
+
 import os
+from typing import BinaryIO
 
 import fpdf
 
@@ -22,6 +25,7 @@ from pypdfpatra.engine import (
 )
 from pypdfpatra.engine.font_metrics import FontMetrics
 from pypdfpatra.engine.page import get_resolved_margins
+from pypdfpatra.exceptions import InvalidInputError
 from pypdfpatra.logger import logger
 from pypdfpatra.render import (
     _ensure_page,
@@ -52,20 +56,33 @@ class HTML:
                 string = None
 
         if filename is not None:
+            filename_str = os.fspath(filename)
             if not self.base_url:
-                self.base_url = os.path.dirname(os.path.abspath(filename))
-            with open(filename, encoding="utf-8") as f:
+                self.base_url = os.path.dirname(os.path.abspath(filename_str))
+            with open(filename_str, encoding="utf-8") as f:
                 self.html_string = f.read()
         elif string is not None:
             self.html_string = string
             if not self.base_url:
                 self.base_url = os.getcwd()
         else:
-            raise ValueError("HTML requires either a 'string' or 'filename' argument.")
+            raise InvalidInputError(
+                "HTML requires either a 'string' or 'filename' argument."
+            )
 
-    def write_pdf(self, target: str):
+    def write_pdf(
+        self, target: str | os.PathLike[str] | BinaryIO | None = None
+    ) -> bytes | None:
         """
         Executes the entire layout and rendering pipeline and outputs a PDF.
+
+        Args:
+            target: Output file path (str or PathLike), a writable binary
+                file-like object (e.g. ``io.BytesIO``), or ``None`` to return
+                the generated PDF as ``bytes``.
+
+        Returns:
+            PDF bytes if ``target`` is ``None``; otherwise ``None``.
         """
         # 1. Parsing Phase (Python HTML Parser -> Cython DOM)
         logger.info("[1/5] Parsing HTML...")
@@ -178,6 +195,20 @@ class HTML:
             )
 
         # 5. Output Phase
-        logger.info(f"[5/5] Saving to {target}...")
-        pdf.output(target)
+        if target is None:
+            logger.info("[5/5] Returning PDF bytes...")
+            pdf_bytes = bytes(pdf.output())
+            logger.info("Done!")
+            return pdf_bytes
+
+        if hasattr(target, "write"):
+            logger.info("[5/5] Writing PDF to stream...")
+            target.write(bytes(pdf.output()))
+            logger.info("Done!")
+            return None
+
+        target_path = os.fspath(target)
+        logger.info(f"[5/5] Saving to {target_path}...")
+        pdf.output(target_path)
         logger.info("Done!")
+        return None
