@@ -36,6 +36,38 @@ _VOID_ELEMENTS = frozenset(
 )
 
 
+# Block-level tags that implicitly close an open <p> element per HTML5.
+_P_CLOSING_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "blockquote",
+        "div",
+        "dl",
+        "fieldset",
+        "footer",
+        "form",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "header",
+        "hr",
+        "main",
+        "nav",
+        "ol",
+        "p",
+        "pre",
+        "section",
+        "table",
+        "ul",
+    }
+)
+
+
 class PatraParser(HTMLParser):
     """
     A specialized HTML parser that generates a tree of Cython-based Nodes.
@@ -51,6 +83,23 @@ class PatraParser(HTMLParser):
         """
         Triggered when a new HTML tag (e.g. <div>) is found.
         """
+        tag = tag.lower()
+
+        # Implicitly close optional-closing HTML5 elements before attaching
+        if len(self.stack) > 1:
+            top_tag = self.stack[-1].tag
+            if top_tag == "p" and tag in _P_CLOSING_TAGS:
+                self.stack.pop()
+            elif top_tag == "li" and tag == "li":
+                self.stack.pop()
+            elif top_tag in ("td", "th") and tag in ("td", "th"):
+                self.stack.pop()
+            elif tag == "tr" and top_tag in ("td", "th", "tr"):
+                while len(self.stack) > 1 and self.stack[-1].tag in ("td", "th"):
+                    self.stack.pop()
+                if len(self.stack) > 1 and self.stack[-1].tag == "tr":
+                    self.stack.pop()
+
         # Convert list of tuples [('class', 'main')] -> {'class': 'main'}
         attr_dict: Dict[str, str] = {k.lower(): v for k, v in attrs if v is not None}
 
@@ -69,6 +118,7 @@ class PatraParser(HTMLParser):
         """
         Triggered by XHTML-style self-closing tags (e.g. <br/>).
         """
+        tag = tag.lower()
         attr_dict: Dict[str, str] = {k.lower(): v for k, v in attrs if v is not None}
         node = Node(tag, attr_dict)
         self.stack[-1].add_child(node)
@@ -76,10 +126,16 @@ class PatraParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         """
         Triggered when a closing tag (e.g. </div>) is found.
+
+        Matches the nearest open tag on the stack so unclosed inner elements
+        are closed cleanly, and ignores stray closing tags that have no
+        matching opener.
         """
-        # Guard against popping the root off the stack
-        if len(self.stack) > 1:
-            self.stack.pop()
+        tag = tag.lower()
+        for idx in range(len(self.stack) - 1, 0, -1):
+            if self.stack[idx].tag == tag:
+                del self.stack[idx:]
+                return
 
     def handle_data(self, data: str) -> None:
         """
