@@ -58,10 +58,15 @@ SHORTHAND_PROPERTIES = frozenset(
 )
 
 
-def resolve_styles(node: Node, parent_style: dict = None) -> None:
+def resolve_styles(
+    node: Node,
+    parent_style: dict | None = None,
+    _style_intern: dict[tuple[tuple[str, str], ...], dict] | None = None,
+) -> None:
     """
     Recursively computes the final CSS cascade for a single node and its children.
-    Modifies the `node.style` dictionary in-place.
+    Modifies the `node.style` dictionary in-place and shares identical computed
+    style dictionaries across non-text nodes to reduce memory footprint.
 
     Args:
         node: The DOM Node to process.
@@ -69,6 +74,8 @@ def resolve_styles(node: Node, parent_style: dict = None) -> None:
     """
     if parent_style is None:
         parent_style = {}
+    if _style_intern is None:
+        _style_intern = {}
 
     computed_style = {}
 
@@ -107,12 +114,21 @@ def resolve_styles(node: Node, parent_style: dict = None) -> None:
     if any(prop in SHORTHAND_PROPERTIES for prop in computed_style):
         computed_style = expand_shorthand_properties(computed_style)
 
+    # Intern identical computed style dicts for non-text nodes to reduce RAM
+    if tag != "#text":
+        intern_key = tuple(sorted(computed_style.items()))
+        shared = _style_intern.get(intern_key)
+        if shared is None:
+            _style_intern[intern_key] = computed_style
+        else:
+            computed_style = shared
+
     # Assign finalized dict back to node
     node.style = computed_style
 
     # 6. Recurse to children
     for child in node.children:
         if isinstance(child, Node):
-            resolve_styles(child, computed_style)
+            resolve_styles(child, computed_style, _style_intern)
 
     return

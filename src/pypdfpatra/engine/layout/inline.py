@@ -259,7 +259,42 @@ def _commit_line(
         dy = target_content_y - child.y
         shift_box(child, dx, dy)
 
-        line_box.children.append(child)
+        # Coalesce adjacent contiguous TextBoxes from the same DOM node into
+        # a single text run so layout uses fewer Box objects and fpdf2 emits
+        # one pdf.cell() call per run instead of one per word/space.
+        is_space_run = (
+            isinstance(child, TextBox)
+            and child.h == 0.0
+            and child.text_content.isspace()
+        )
+        if (
+            line_box.children
+            and isinstance(child, TextBox)
+            and isinstance(line_box.children[-1], TextBox)
+            and child.node is line_box.children[-1].node
+            and child.computed_font == line_box.children[-1].computed_font
+            and (
+                is_space_run
+                or (
+                    abs(child.y - line_box.children[-1].y) < 0.01
+                    and abs(child.h - line_box.children[-1].h) < 0.01
+                )
+            )
+            and abs((line_box.children[-1].x + line_box.children[-1].w) - child.x)
+            < 0.05
+            and (
+                not child.node
+                or child.node.style.get("letter-spacing", "normal")
+                .strip()
+                .lower()
+                in ("normal", "0", "0px", "0pt")
+            )
+        ):
+            prev = line_box.children[-1]
+            prev.text_content += child.text_content
+            prev.w = (child.x + child.w) - prev.x
+        else:
+            line_box.children.append(child)
 
     # Calculate background regions for inline elements (after positioning)
     _calculate_inline_bg_regions(line_box)
