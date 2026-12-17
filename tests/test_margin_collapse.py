@@ -52,9 +52,9 @@ def test_margin_collapse():
     bottom_of_div1 = get_bg_bottom(div1)
     top_of_div2 = get_bg_top(div2)
     gap_1 = top_of_div2 - bottom_of_div1
-    assert gap_1 == 50.0  # margin-bottom: 50px and margin-top: 50px collapses to 50px
+    assert gap_1 == 37.5  # 50px collapsed margin = 37.5pt at 96 DPI
 
     bottom_of_div2 = get_bg_bottom(div2)
     top_of_div3 = get_bg_top(div3)
     gap_2 = top_of_div3 - bottom_of_div2
-    assert gap_2 == 100.0  # margin-bottom: 0px and margin-top: 100px collapses to 100px
+    assert gap_2 == 75.0  # 100px collapsed margin = 75.0pt at 96 DPI

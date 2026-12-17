@@ -346,10 +346,11 @@ def _process_text_box(
     ls_str = style.get("letter-spacing", "normal").strip().lower()
     letter_spacing = 0.0
     if ls_str != "normal":
-        if ls_str.endswith("px") or ls_str.endswith("pt"):
-            letter_spacing = float(ls_str[:-2])
-        elif ls_str.endswith("em"):
-            letter_spacing = float(ls_str[:-2]) * size
+        from pypdfpatra.engine.styling.utils import parse_css_length
+
+        parsed_ls = parse_css_length(ls_str, font_size=size)
+        if parsed_ls is not None:
+            letter_spacing = parsed_ls
         else:
             try:
                 letter_spacing = float(ls_str)

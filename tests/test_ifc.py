@@ -41,7 +41,7 @@ def test_ifc_line_breaking():
     div_box = body_box.children[0]
 
     assert isinstance(div_box, BlockBox)
-    assert div_box.w == 300.0  # Content width
+    assert div_box.w == 225.0  # 300px * 0.75 (W3C 96 DPI -> 72 pt)
 
     # the text should be wrapped in an AnonymousBlockBox
     anon_block = div_box.children[0]
@@ -52,4 +52,4 @@ def test_ifc_line_breaking():
 
     for line_box in anon_block.children:
         assert isinstance(line_box, LineBox)
-        assert line_box.w == 300.0
+        assert line_box.w == 225.0

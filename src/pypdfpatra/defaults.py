@@ -18,17 +18,17 @@ DEFAULT_MARGIN_RIGHT = 40.0
 CONTENT_WIDTH = PAGE_WIDTH - DEFAULT_MARGIN_LEFT - DEFAULT_MARGIN_RIGHT
 CONTENT_HEIGHT = PAGE_HEIGHT - DEFAULT_MARGIN_TOP - DEFAULT_MARGIN_BOTTOM
 
-# Typography Defaults
+# Typography Defaults (W3C CSS standard: 16px at 96 DPI = 12pt at 72 DPI)
 DEFAULT_FONT_FAMILY = "helvetica"
-DEFAULT_FONT_SIZE = 16.0
+DEFAULT_FONT_SIZE = 12.0
 DEFAULT_LINE_HEIGHT_RATIO = 1.2
 DEFAULT_MONOSPACE_FONT = "courier"
 SMALL_CAPS_RATIO = 0.8  # Scaling factor for small-caps variant
 
-# Unit conversion factors to Points (FPDF default unit)
+# Unit conversion factors to Points (FPDF default unit, 72 DPI)
 DPI = 72.0
 PT_TO_PT = 1.0
-PX_TO_PT = 1.0  # Currently treated as 1:1 for simplicity; theoretically should be 72/96
+PX_TO_PT = 72.0 / 96.0  # W3C CSS standard: 96 CSS px = 1 inch = 72 pt (0.75)
 IN_TO_PT = DPI
 MM_TO_PT = DPI / 25.4
 CM_TO_PT = DPI / 2.54

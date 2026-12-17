@@ -22,6 +22,7 @@ def test_parse_css_length_units():
     assert parse_css_length("2.54cm") == pytest.approx(72.0, rel=1e-3)
     assert parse_css_length("25.4mm") == pytest.approx(72.0, rel=1e-3)
     assert parse_css_length("18pt") == pytest.approx(18.0)
+    assert parse_css_length("16px") == pytest.approx(12.0)  # W3C 96 DPI -> 72pt
 
 
 def test_parse_length_fallback_default():
