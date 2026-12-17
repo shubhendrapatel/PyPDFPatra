@@ -16,20 +16,19 @@ from pypdfpatra.engine import (
     apply_styles,
     generate_box_tree,
     layout_block_context,
+    paginate_box_tree,
     parse_stylesheets,
     resolve_styles,
 )
 from pypdfpatra.engine.context import DocumentContext
-from pypdfpatra.engine.page import get_resolved_margins, get_resolved_page_size
+from pypdfpatra.engine.page import (
+    PageGeometryTracker,
+    get_resolved_margins,
+    get_resolved_page_size,
+)
 from pypdfpatra.exceptions import InvalidInputError
 from pypdfpatra.logger import logger
-from pypdfpatra.render import (
-    _ensure_page,
-    draw_boxes,
-    draw_page_margin_boxes,
-    invalidate_fpdf_state,
-    register_anchors,
-)
+from pypdfpatra.render import draw_pages
 
 
 class HTML:
@@ -103,9 +102,13 @@ class HTML:
             logger.info("[3/5] Generating W3C Box Tree...")
             root_box = generate_box_tree(root_node, self.base_url)
 
-            # 4. W3C Block Formatting Context Layout
+            # 4. W3C Block Formatting Context Layout & Page Fragmentation
             logger.info("[4/5] Calculating Layout Geometry...")
             page_map = ctx.page_map
+            page_tracker = PageGeometryTracker(page_rules=page_rules, page_map=page_map)
+            ctx.page_tracker = page_tracker
+
+            pages = []
             if root_box is not None:
                 # Resolve page 0 @page margins so layout respects @page { margin: ... }
                 mt, _mb, ml, mr = get_resolved_margins(page_rules, 0, "default")
@@ -118,12 +121,20 @@ class HTML:
                     page_map=page_map,
                     page_rules=page_rules,
                     is_root=True,
+                    page_tracker=page_tracker,
+                )
+                pages = paginate_box_tree(
+                    root_box,
+                    page_rules=page_rules,
+                    page_tracker=page_tracker,
                 )
 
-            # 5. Rendering Phase
+            # 5. Sequential PageBox Rendering Phase
             logger.info("[5/5] Rendering Graphics Context...")
 
-            pdf = fpdf.FPDF(unit="pt", format=(ctx.page_width, ctx.page_height))
+            first_w = pages[0].width if pages else ctx.page_width
+            first_h = pages[0].height if pages else ctx.page_height
+            pdf = fpdf.FPDF(unit="pt", format=(first_w, first_h))
             pdf.set_auto_page_break(False)
 
             # Load custom fonts registered in this document's isolated FontMetrics
@@ -139,56 +150,8 @@ class HTML:
                     except Exception as e:
                         logger.warning(f"Failed to add font to PDF: {e}")
 
-            if root_box is not None:
-                # Ensure the first page is created and decorated
-                _ensure_page(pdf, 0, page_rules=page_rules, page_names=page_map)
-
-                # 5a. Anchor Registration (Phase 7 Internal Links)
-                anchor_map = register_anchors(
-                    pdf, [root_box], page_rules=page_rules, page_names=page_map
-                )
-                # 5b. Main Content (Skip fixed elements for now)
-                string_map = {}
-                draw_boxes(
-                    pdf,
-                    [root_box],
-                    anchor_map=anchor_map,
-                    skip_fixed=True,
-                    string_map=string_map,
-                    page_rules=page_rules,
-                    page_names=page_map,
-                )
-
-                # 5c. Global Fixed Elements (Repeat on every page)
-                from pypdfpatra.render import collect_fixed_boxes
-
-                fixed_boxes = collect_fixed_boxes([root_box])
-                if fixed_boxes:
-                    total_pages = len(pdf.pages)
-                    pdf._suppress_page_jump = True
-                    for page_idx in range(total_pages):
-                        pdf.page = page_idx + 1
-                        invalidate_fpdf_state(pdf)
-
-                        draw_boxes(
-                            pdf,
-                            fixed_boxes,
-                            anchor_map=anchor_map,
-                            page_rules=page_rules,
-                            page_names=page_map,
-                        )
-                    pdf._suppress_page_jump = False
-
-                # 5d. Page Margin Boxes (@top-left, etc.)
-                total_pages = len(pdf.pages)
-                draw_page_margin_boxes(
-                    pdf,
-                    page_rules,
-                    total_pages,
-                    anchor_map=anchor_map,
-                    string_map=string_map,
-                    page_names=page_map,
-                )
+            if pages:
+                draw_pages(pdf, pages, page_rules=page_rules)
 
             # 5. Output Phase
             if target is None:

@@ -8,10 +8,12 @@ and sub-packages for styling and layout.
 
 from .context import DocumentContext, get_current_context, get_page_dimensions
 from .layout import (
+    PageBox,
     generate_box_tree,
     layout_block_context,
     layout_inline_context,
     layout_table_context,
+    paginate_box_tree,
     shift_box,
 )
 from .styling import (
@@ -55,6 +57,8 @@ __all__ = [
     "apply_styles",
     "parse_stylesheets",
     "expand_shorthand_properties",
+    "PageBox",
+    "paginate_box_tree",
     "generate_box_tree",
     "layout_block_context",
     "layout_inline_context",

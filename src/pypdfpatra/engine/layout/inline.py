@@ -9,8 +9,8 @@ from functools import lru_cache
 
 import pyphen
 
-from pypdfpatra.defaults import PAGE_HEIGHT
 from pypdfpatra.engine.font_metrics import get_line_height, measure_text, parse_font
+from pypdfpatra.engine.page import PageGeometryTracker, get_page_tracker
 from pypdfpatra.engine.tree import Box, LineBox, TextBox
 
 from .common import PosCB
@@ -181,6 +181,7 @@ def _commit_line(
     current_page_name: str = "default",
     page_rules: list | None = None,
     float_manager: object = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> tuple[float, float]:
     """
     Constructs a LineBox from the accumulated inline boxes and appends it to the parent.
@@ -205,18 +206,12 @@ def _commit_line(
         max_h = 20.0
 
     # Pagination: move lines to next page if they overflow current boundary.
-    current_page_idx = int(current_y / PAGE_HEIGHT)
-    from pypdfpatra.engine.page import get_resolved_margins
+    tracker = page_tracker if page_tracker is not None else get_page_tracker(page_rules)
+    curr_page = tracker.page_for_y(current_y, current_page_name)
 
-    _, mb, _, _ = get_resolved_margins(page_rules, current_page_idx, current_page_name)
-    page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
-
-    if current_y + max_h > page_boundary:
-        next_page_idx = current_page_idx + 1
-        nmt, _, _, _ = get_resolved_margins(
-            page_rules, next_page_idx, current_page_name
-        )
-        current_y = (next_page_idx * PAGE_HEIGHT) + nmt
+    if current_y + max_h > curr_page.content_bottom:
+        next_page = tracker.next_page(curr_page.page_index, current_page_name)
+        current_y = next_page.content_top
 
     line_box.y = current_y
     line_box.h = max_h
@@ -288,9 +283,7 @@ def _commit_line(
             < 0.05
             and (
                 not child.node
-                or child.node.style.get("letter-spacing", "normal")
-                .strip()
-                .lower()
+                or child.node.style.get("letter-spacing", "normal").strip().lower()
                 in ("normal", "0", "0px", "0pt")
             )
         ):
@@ -328,6 +321,7 @@ def _process_text_box(
     current_page_name: str = "default",
     page_rules: list | None = None,
     float_manager: object = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> tuple[float, float, bool, float, float]:
     content = child.text_content
     if not content:
@@ -385,6 +379,7 @@ def _process_text_box(
                     current_page_name=current_page_name,
                     page_rules=page_rules,
                     float_manager=float_manager,
+                    page_tracker=page_tracker,
                 )
                 current_line_boxes.clear()
                 current_line_width = 0.0
@@ -411,6 +406,7 @@ def _process_text_box(
                         current_page_name=current_page_name,
                         page_rules=page_rules,
                         float_manager=float_manager,
+                        page_tracker=page_tracker,
                     )
                     current_line_boxes.clear()
                     current_line_width = 0.0
@@ -469,6 +465,7 @@ def _process_text_box(
                         current_page_name=current_page_name,
                         page_rules=page_rules,
                         float_manager=float_manager,
+                        page_tracker=page_tracker,
                     )
                     current_line_boxes.clear()
                     current_line_width = 0.0
@@ -598,6 +595,7 @@ def _process_text_box(
                             current_page_name=current_page_name,
                             page_rules=page_rules,
                             float_manager=float_manager,
+                            page_tracker=page_tracker,
                         )
                         current_line_boxes.clear()
                         current_line_width = 0.0
@@ -643,6 +641,7 @@ def _process_text_box(
                             current_page_name=current_page_name,
                             page_rules=page_rules,
                             float_manager=float_manager,
+                            page_tracker=page_tracker,
                         )
                         current_line_boxes.clear()
                         current_line_width = 0.0
@@ -663,6 +662,7 @@ def _process_text_box(
                         current_page_name=current_page_name,
                         page_rules=page_rules,
                         float_manager=float_manager,
+                        page_tracker=page_tracker,
                     )
                     current_line_boxes.clear()
                     current_line_width = 0.0
@@ -701,6 +701,7 @@ def _process_inline_box(
     current_page_name: str = "default",
     page_rules: list | None = None,
     float_manager: object = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> tuple[float, float, bool, float, float]:
     child_style = getattr(child.node, "style", {})
 
@@ -725,6 +726,7 @@ def _process_inline_box(
             current_page_name=current_page_name,
             page_rules=page_rules,
             pos_cb=PosCB(0, 0, css_width, 0),
+            page_tracker=page_tracker,
         )
 
     elif child.__class__.__name__ == "ImageBox":
@@ -810,6 +812,7 @@ def _process_inline_box(
             current_page_name=current_page_name,
             page_rules=page_rules,
             float_manager=float_manager,
+            page_tracker=page_tracker,
         )
         current_line_boxes.clear()
         current_line_width = 0.0
@@ -845,6 +848,7 @@ def layout_inline_context(
     current_page_name: str = "default",
     page_rules: list | None = None,
     float_manager: object = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> None:
     """
     Implements a basic W3C Inline Formatting Context (IFC).
@@ -852,6 +856,9 @@ def layout_inline_context(
     inline_children = parent_box.children
     if not inline_children:
         return
+
+    if page_tracker is None:
+        page_tracker = get_page_tracker(page_rules)
 
     # Clear original children to replace them with LineBoxes
     parent_box.children = []
@@ -892,6 +899,7 @@ def layout_inline_context(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 float_manager=float_manager,
+                page_tracker=page_tracker,
             )
         else:
             (
@@ -913,6 +921,7 @@ def layout_inline_context(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 float_manager=float_manager,
+                page_tracker=page_tracker,
             )
 
     # Final commit for the last remaining line of the paragraph
@@ -927,6 +936,7 @@ def layout_inline_context(
         current_page_name=current_page_name,
         page_rules=page_rules,
         float_manager=float_manager,
+        page_tracker=page_tracker,
     )
 
     # The parent block box height expands to fit all the line boxes

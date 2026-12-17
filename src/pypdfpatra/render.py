@@ -1,17 +1,17 @@
 """
 pypdfpatra.render
 ~~~~~~~~~~~~~~~~~
-The rendering orchestrator that traverses the Cython layout tree and dispatches
-to focused painters in ``pypdfpatra.rendering``.
+The rendering orchestrator that paints paginated ``PageBox`` trees sequentially
+onto ``fpdf2`` and dispatches to focused painters in ``pypdfpatra.rendering``.
 """
 
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 import fpdf
 
-from pypdfpatra.defaults import PAGE_HEIGHT
 from pypdfpatra.engine.constants import (
     BOX_TYPE_IMAGE,
     BOX_TYPE_MARKER,
@@ -26,23 +26,31 @@ from pypdfpatra.rendering import (
     draw_borders as _draw_borders,
     draw_image as _draw_image,
     draw_inline_backgrounds as _draw_inline_backgrounds,
+    draw_margin_boxes_for_page as _draw_margin_boxes_for_page,
     draw_page_border as _draw_page_border,
     draw_page_decorations as _draw_page_decorations,
+    draw_page_decorations_for_page as _draw_page_decorations_for_page,
     draw_page_margin_boxes,
     draw_text as _draw_text,
     ensure_page as _ensure_page,
     get_page_margins as _get_page_margins,
     invalidate_fpdf_state,
     register_anchors,
+    register_page_anchors,
 )
+
+if TYPE_CHECKING:
+    from pypdfpatra.engine.layout.pagination import PageBox
 
 __all__ = [
     "DEFAULT_RGB",
     "collect_fixed_boxes",
     "draw_boxes",
+    "draw_pages",
     "draw_page_margin_boxes",
     "invalidate_fpdf_state",
     "register_anchors",
+    "register_page_anchors",
     "_apply_transform",
     "_draw_background",
     "_draw_borders",
@@ -65,6 +73,69 @@ def _apply_transform(transform_matrix: list | None) -> tuple[float, float]:
     return transform_matrix[4], transform_matrix[5]
 
 
+def draw_pages(
+    pdf: fpdf.FPDF,
+    pages: list[PageBox],
+    page_rules: list | None = None,
+) -> None:
+    """Paint ``pages`` 1..N sequentially without ``pdf.page`` jumping.
+
+    Pre-registers all internal ``#id`` link anchors before creating pages so
+    forward links resolve on page 1, then paints each page in strict CSS
+    layering order:
+    1. ``@page`` background decorations
+    2. Page-local normal flow and positioned boxes (``page_box.children``)
+    3. Page-local ``position: fixed`` overlays (``page_box.fixed_children``)
+    4. ``@page`` border and margin boxes (``@top-left`` .. ``@bottom-right``)
+    """
+    if not pages:
+        return
+
+    # Register all #anchor link targets upfront so forward links work on page 1.
+    anchor_map = register_page_anchors(pdf, pages)
+    string_map: dict[int, dict[str, str]] = {}
+    total_pages = len(pages)
+
+    for page_box in pages:
+        # Each page gets its own PDF /MediaBox matching its resolved @page size.
+        pdf.add_page(format=(page_box.width, page_box.height))
+        invalidate_fpdf_state(pdf)
+
+        # Layer 1: @page background behind all content.
+        _draw_page_decorations_for_page(pdf, page_box)
+
+        # Layer 2: Main page-local flow & positioned box tree.
+        if page_box.children:
+            draw_boxes(
+                pdf,
+                page_box.children,
+                anchor_map=anchor_map,
+                string_map=string_map,
+                page_rules=page_rules,
+                page_box=page_box,
+            )
+
+        # Layer 3: position: fixed headers/footers stamped on this page.
+        if page_box.fixed_children:
+            draw_boxes(
+                pdf,
+                page_box.fixed_children,
+                anchor_map=anchor_map,
+                string_map=string_map,
+                page_rules=page_rules,
+                page_box=page_box,
+            )
+
+        # Layer 4: @page border and running margin boxes above clipped content.
+        _draw_margin_boxes_for_page(
+            pdf,
+            page_box,
+            total_pages,
+            anchor_map=anchor_map,
+            string_map=string_map,
+        )
+
+
 def draw_boxes(
     pdf: fpdf.FPDF,
     boxes: list[Box],
@@ -75,12 +146,19 @@ def draw_boxes(
     string_map: dict | None = None,
     page_rules: list | None = None,
     page_names: dict | None = None,
+    page_box: PageBox | None = None,
 ) -> None:
-    """Recursively walk the W3C Box Tree and dispatch painting commands."""
+    """Recursively walk a page-local W3C Box Tree and dispatch painting commands."""
     # Use zero character margin for exact coordinate matching with layout.
     pdf.c_margin = 0
     if string_map is None:
         string_map = {}
+
+    current_page_idx = (
+        page_box.page_index
+        if page_box is not None
+        else max(0, getattr(pdf, "page", 1) - 1)
+    )
 
     # Phase 9: Stacking Order (W3C Appendix E)
     def stacking_key(b: Box) -> tuple[int, int]:
@@ -180,6 +258,7 @@ def draw_boxes(
             dy=dy,
             page_rules=page_rules,
             page_names=page_names,
+            page_box=page_box,
         )
 
         # Phase 11: Named Strings (string-set)
@@ -204,16 +283,12 @@ def draw_boxes(
                     for q in ('"', "'", "“", "”", "‘", "’"):
                         text_content = text_content.replace(q, "")
 
-                page_idx = max(0, int((border_box_y - 1.0) / PAGE_HEIGHT))
-                if page_idx not in string_map:
-                    string_map[page_idx] = {}
-                string_map[page_idx][sname] = text_content
+                if current_page_idx not in string_map:
+                    string_map[current_page_idx] = {}
+                string_map[current_page_idx][sname] = text_content
 
         href = getattr(box.node, "props", {}).get("href")
         if href:
-            page_idx = int(border_box_y / PAGE_HEIGHT)
-            local_y = border_box_y - (page_idx * PAGE_HEIGHT)
-
             target = href
             if href.startswith("#") and anchor_map:
                 target_id = href[1:]
@@ -223,7 +298,11 @@ def draw_boxes(
                         target = target[0]
 
             pdf.link(
-                x=border_box_x, y=local_y, w=border_box_w, h=border_box_h, link=target
+                x=border_box_x,
+                y=border_box_y,
+                w=border_box_w,
+                h=border_box_h,
+                link=target,
             )
 
         if b_type == BOX_TYPE_TEXT or b_type == BOX_TYPE_MARKER:
@@ -250,13 +329,8 @@ def draw_boxes(
                     heading_text += child.text_content
 
             if heading_text:
-                page_idx = int(border_box_y / PAGE_HEIGHT)
-                local_y = border_box_y - (page_idx * PAGE_HEIGHT)
-                _ensure_page(
-                    pdf, page_idx, page_rules=page_rules, page_names=page_names
-                )
                 old_y = pdf.y
-                pdf.y = local_y
+                pdf.y = border_box_y
                 pdf.start_section(heading_text, level=level - 1)
                 pdf.y = old_y
 
@@ -284,26 +358,5 @@ def draw_boxes(
                 string_map=string_map,
                 page_rules=page_rules,
                 page_names=page_names,
+                page_box=page_box,
             )
-
-        if dy == 0.0 and b_type == BOX_TYPE_TABLE:
-            thead_rows = getattr(box, "thead_rows", [])
-            if thead_rows:
-                start_page = int(border_box_y / PAGE_HEIGHT)
-                end_page = int((border_box_y + border_box_h) / PAGE_HEIGHT)
-
-                if end_page > start_page:
-                    header_original_y = thead_rows[0].y
-                    for p in range(start_page + 1, end_page + 1):
-                        mt, _, _, _ = _get_page_margins(pdf, p, page_rules, page_names)
-                        header_target_y = (p * PAGE_HEIGHT) + mt
-                        repeat_dy = header_target_y - header_original_y
-                        draw_boxes(
-                            pdf,
-                            thead_rows,
-                            dx=dx,
-                            dy=repeat_dy,
-                            anchor_map=anchor_map,
-                            page_rules=page_rules,
-                            page_names=page_names,
-                        )

@@ -1,7 +1,8 @@
 """
 pypdfpatra.rendering.text
 ~~~~~~~~~~~~~~~~~~~~~~~~~
-Inline text, list marker, letter-spacing, small-caps, and text-decoration painter.
+Inline text, list marker, letter-spacing, small-caps, and text-decoration painter
+operating directly in page-local coordinates.
 """
 
 from __future__ import annotations
@@ -11,11 +12,10 @@ import re
 import fpdf
 
 from pypdfpatra.colors import parse_color
-from pypdfpatra.defaults import PAGE_HEIGHT, SMALL_CAPS_RATIO
+from pypdfpatra.defaults import SMALL_CAPS_RATIO
 from pypdfpatra.engine.font_metrics import FontMetrics, parse_font
 from pypdfpatra.engine.styling.utils import parse_css_length
 from pypdfpatra.engine.tree import TextBox
-from pypdfpatra.rendering.backend import ensure_page, get_page_margins
 
 DEFAULT_RGB = (0, 0, 0)
 _TARGET_COUNTER_RE = re.compile(r"target-counter\(([^,]+),\s*page\)")
@@ -61,24 +61,7 @@ def draw_text(
             )
 
     content_x = border_box_x + border_left + getattr(box, "padding_left", 0.0)
-    content_y = border_box_y + border_top + getattr(box, "padding_top", 0.0)
-
-    page_idx = int(content_y / PAGE_HEIGHT)
-    is_fixed = style.get("position", "static") == "fixed"
-
-    if is_fixed:
-        page_idx = pdf.page - 1
-        local_y = content_y % PAGE_HEIGHT
-    else:
-        if not getattr(pdf, "_suppress_page_jump", False):
-            ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
-        local_y = content_y - (page_idx * PAGE_HEIGHT)
-
-        is_in_flow = style.get("position", "static") not in ("absolute", "fixed")
-        if is_in_flow:
-            mt, mb, _, _ = get_page_margins(pdf, page_idx, page_rules, page_names)
-            if local_y < mt or local_y + box.h > PAGE_HEIGHT - mb:
-                return
+    local_y = border_box_y + border_top + getattr(box, "padding_top", 0.0)
 
     color_str = style.get("color")
     if color_str:

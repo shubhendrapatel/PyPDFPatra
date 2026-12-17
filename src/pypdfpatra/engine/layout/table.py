@@ -6,8 +6,8 @@ Implementation of the W3C Table Formatting Context.
 
 from __future__ import annotations
 
-from pypdfpatra.defaults import PAGE_HEIGHT
 from pypdfpatra.engine.font_metrics import measure_text, parse_font
+from pypdfpatra.engine.page import PageGeometryTracker, get_page_tracker
 from pypdfpatra.engine.tree import Box, TableBox, TableCellBox
 
 from .common import PosCB
@@ -22,6 +22,7 @@ def layout_table_context(
     current_page_name: str = "default",
     page_rules: list | None = None,
     pos_cb: PosCB | None = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> None:
     """
     Executes the Table Formatting Context (TFC) algorithm with support for
@@ -29,6 +30,9 @@ def layout_table_context(
     """
     from .block import _parse_length, _resolve_box_geometry, layout_block_context
     from .inline import shift_box
+
+    if page_tracker is None:
+        page_tracker = get_page_tracker(page_rules)
 
     style = getattr(box.node, "style", {}) if box.node else {}
     _, css_width, _, _ = _resolve_box_geometry(
@@ -217,6 +221,7 @@ def layout_table_context(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 pos_cb=pos_cb,
+                page_tracker=page_tracker,
             )
             current_y += (
                 child.margin_top
@@ -253,6 +258,7 @@ def layout_table_context(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 pos_cb=PosCB(0, 0, cell_w, 0),
+                page_tracker=page_tracker,
             )
 
             total_h = (
@@ -320,6 +326,7 @@ def layout_table_context(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 pos_cb=PosCB(c_x, 0, c_w, 0),
+                page_tracker=page_tracker,
             )
 
             # Fix cell height to match spanned rows
@@ -339,17 +346,12 @@ def layout_table_context(
             thead_resolved = True
 
         if thead_resolved and thead_rows:
-            from ..page import get_resolved_margins
-
-            page = int(current_row_y / PAGE_HEIGHT)
-            mt, mb, _, _ = get_resolved_margins(page_rules, page, current_page_name)
-            boundary = (page + 1) * PAGE_HEIGHT - mb
-            if current_row_y + row.h + v_spacing > boundary:
-                next_page = page + 1
-                nmt, _, _, _ = get_resolved_margins(
-                    page_rules, next_page, current_page_name
+            curr_page = page_tracker.page_for_y(current_row_y, current_page_name)
+            if current_row_y + row.h + v_spacing > curr_page.content_bottom:
+                next_page = page_tracker.next_page(
+                    curr_page.page_index, current_page_name
                 )
-                current_row_y = (next_page * PAGE_HEIGHT) + nmt + thead_h
+                current_row_y = next_page.content_top + thead_h
 
         shift_box(row, 0, current_row_y)
         current_row_y += row.h + v_spacing

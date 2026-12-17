@@ -45,6 +45,7 @@ class DocumentContext:
         "page_height",
         "page_rules",
         "page_map",
+        "page_tracker",
         "font_metrics",
         "root_font_size",
         "_margin_cache",
@@ -66,6 +67,7 @@ class DocumentContext:
         self.page_height = page_height
         self.page_rules = page_rules if page_rules is not None else []
         self.page_map: dict[int, str] = {0: "default"}
+        self.page_tracker = None
         self.font_metrics: FontMetrics = FontMetrics()
         self.root_font_size = root_font_size
         self._margin_cache: dict[

@@ -79,6 +79,7 @@ graph TD
 | | `engine.layout.block` | Implements the Block Formatting Context (BFC) for vertical flow. |
 | | `engine.layout.inline` | Implements the Inline Formatting Context (IFC) for line wrapping. |
 | | `engine.layout.table` | Implements the Table Formatting Context (TFC) for grid layout. |
+| | `engine.layout.pagination` | Fragments the laid-out box tree into discrete `PageBox` trees in page-local coordinates (with in-place single-page reuse, repeating `<thead>`, and per-page `fixed_children`). |
 | **Shared** | `defaults.py` | Centralized constants for page size, margins, and typography. |
 | | `colors.py` | Named colors registry and CSS color parsing. |
 | | `logger.py` | Standardized logging across the library. |

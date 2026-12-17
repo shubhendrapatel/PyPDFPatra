@@ -17,9 +17,9 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 - **Fonts**: Map `font-family` to `.ttf`/`.otf` files and embed them into the PDF engine. (✅)
 
 ### Phase 6: Print Pagination & Page Breaks (✅ Done)
-- **Pagination**: Implement W3C Paged Media logic for page boundaries. (✅)
-- **Fragmentation**: Implement line-breaking and block-fragmentation across pages. (✅)
-- **Table Fragmentation**: Improved non-destructive row shifting and repeating `<thead>` support. (✅)
+- **Pagination**: Implement W3C Paged Media logic for page boundaries with `PageGeometryTracker` ($O(\log P)$ per-page geometry & mixed portrait/landscape `@page` sizes). (✅)
+- **Layout-Time Fragmentation (`PageBox` Tree)**: `paginate_box_tree()` produces `list[PageBox]` in page-local coordinates with in-place single-page reuse, open split borders, repeating `<thead>` materialization, per-page `fixed_children`, and sequential `draw_pages()` rendering. (✅)
+- **Table Fragmentation**: Non-destructive row shifting and repeating `<thead>` materialized directly in continuation `PageBox` trees. (✅)
 
 ### Phase 7: PDF Navigation (✅ Done)
 - **Hyperlink Annotations**: Clickable links (External URLs and Internal #anchors). (✅)
@@ -155,6 +155,7 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 | `src/pypdfpatra/engine/layout/inline.py` | **Inline Formatting Context (IFC)** — horizontal text flow, line boxes, cached hyphenation |
 | `src/pypdfpatra/engine/layout/table.py` | **Table Formatting Context (TFC)** — dynamic column widths, cell alignment, repeating `<thead>` |
 | `src/pypdfpatra/engine/layout/flex.py` | **Flex Formatting Context** — row/column flow, `justify-content`, `align-items` |
+| `src/pypdfpatra/engine/layout/pagination.py` | **Layout-Time Page Fragmenter** — `PageBox` model & `paginate_box_tree()` producing page-local trees |
 
 ### ⬜ Still Needs to be Created
 

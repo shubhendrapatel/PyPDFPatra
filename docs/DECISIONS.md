@@ -31,9 +31,13 @@ This document tracks important implementation decisions, design choices, and CSS
 **Context**: Choosing a PDF generation backend dependency.
 **Decision**: While engines like WeasyPrint use heavy native libraries (Cairo/Pango), we leverage `fpdf2` to keep PyPDFPatra lightweight and easy to install. However, FPDF2's coordinate system is strictly linear (incremental Y-cursor). We abstract this away: the Cython layout engines calculate absolute `X/Y/W/H` coordinates in a vacuum, and `render.py` translates those into FPDF drawing commands at the very end.
 
-### Multi-page Splitting (Backgrounds & Borders)
-**Context**: Elements like `<div>` traversing across page breaks.
-**Decision**: We do *not* split the Cython layout tree into "page fragments" during the layout phase. The layout phase computes a single infinite vertical scrolling canvas. During `render.py`, as we draw borders and backgrounds, we mathematically slice the rendering instructions using `PAGE_HEIGHT`, skipping down to a new page programmatically if the absolute `Y` coordination crosses a multiple of the page height.
+### Layout-Time Page Fragmentation (`PageBox` Tree)
+**Context**: Earlier versions computed a single infinite vertical canvas and sliced coordinates by `PAGE_HEIGHT` during `render.py`, jumping back and forth between FPDF pages (`pdf.page = X`). This coupled painting to a single fixed page height and complicated repeating headers, fixed elements, and mixed portrait/landscape `@page` rules.
+**Decision**: Layout now tracks per-page geometry via `PageGeometryTracker` (`PageSpec` bands with $O(\log P)$ `bisect_right` lookup) and runs `paginate_box_tree()` (`engine/layout/pagination.py`) to produce a `list[PageBox]` in page-local coordinates:
+- Single-page boxes (95%+ of the tree) are localized in-place (`box.y -= page.virtual_y_start`) without cloning to keep peak memory low.
+- Only multi-page container shells (with open top/bottom borders), repeating `<thead>` subtrees, and `position: fixed` subtrees are cloned.
+- Out-of-flow (`position: fixed` and `position: absolute`) subtrees propagate an `out_of_flow` flag so descendant `#text` nodes are never clipped against page margins.
+- `render.draw_pages()` pre-registers `#id` anchors and paints `PageBox` 1..N sequentially with `pdf.add_page(format=(page.width, page.height))`, zero `pdf.page` jumping, and zero `PAGE_HEIGHT` slicing in painters.
 
 ### FPDF Graphics State Management (Invisible Text Bug)
 **Context**: When content (like a paragraph or background) spans multiple pages, switching back and forth between pages in FPDF caused subsequent text to become invisible or lose its color.

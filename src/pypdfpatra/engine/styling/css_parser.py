@@ -10,7 +10,6 @@ from typing import List
 
 import tinycss2
 
-from pypdfpatra.engine.page import parse_page_rule
 from pypdfpatra.engine.styling.matcher import PreprocessedRule
 from pypdfpatra.engine.tree import Node
 
@@ -145,6 +144,8 @@ def parse_stylesheets(root_node: Node, base_url: str = "") -> dict:
                     _register_font_face(rule, base_url)
                 elif rule.lower_at_keyword == "page":
                     try:
+                        from pypdfpatra.engine.page import parse_page_rule
+
                         page_rules.append(parse_page_rule(rule))
                     except Exception as e:
                         logging.warning(f"Failed to parse @page rule: {e}")

@@ -6,6 +6,7 @@ W3C Flexbox Formatting Context (FFC) implementation.
 
 from __future__ import annotations
 
+from pypdfpatra.engine.page import PageGeometryTracker, get_page_tracker
 from pypdfpatra.engine.styling.utils import parse_css_length
 from pypdfpatra.engine.tree import AnonymousBlockBox, Box
 
@@ -78,10 +79,13 @@ def layout_flex_context(
     root_font_size: float = 12.0,
     current_page_name: str = "default",
     page_rules: list | None = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> tuple[float, str]:
     """
     Lays out children in a flex container.
     """
+    if page_tracker is None:
+        page_tracker = get_page_tracker(page_rules)
     # Flex items never establish an ICB context for their children
     if pos_cb:
         pos_cb = PosCB(pos_cb.x, pos_cb.y, pos_cb.w, pos_cb.h, is_icb=False)
@@ -127,6 +131,7 @@ def layout_flex_context(
             root_font_size,
             current_page_name,
             page_rules,
+            page_tracker,
         )
     else:
         return _layout_flex_column(
@@ -141,6 +146,7 @@ def layout_flex_context(
             root_font_size,
             current_page_name,
             page_rules,
+            page_tracker,
         )
 
 
@@ -156,6 +162,7 @@ def _layout_flex_row(
     root_font_size,
     current_page_name,
     page_rules,
+    page_tracker: PageGeometryTracker,
 ):
     justify_content = style.get("justify-content", "flex-start").strip().lower()
     align_items = style.get("align-items", "stretch").strip().lower()
@@ -296,30 +303,19 @@ def _layout_flex_row(
                 config["lh"] += extra_per_line
 
     # Step 4: Final positioning
-    from pypdfpatra.defaults import PAGE_HEIGHT
-    from pypdfpatra.engine.page import get_resolved_margins
-
     for config in line_configs:
         items, lh, lw = config["items"], config["lh"], config["lw"]
 
         # Phase 15: Predictive Break - If the entire line doesn't fit, move to next page
-        current_page_idx = int(curr_y / PAGE_HEIGHT)
-        _, mb, _, _ = get_resolved_margins(
-            page_rules, current_page_idx, current_page_name
-        )
-        page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
+        curr_page = page_tracker.page_for_y(curr_y, current_page_name)
 
-        if curr_y + lh > page_boundary:
-             target_page_idx = current_page_idx + 1
-             next_mt, _, next_ml, next_mr = get_resolved_margins(
-                 page_rules, target_page_idx, current_page_name
-             )
-             curr_y = target_page_idx * PAGE_HEIGHT + next_mt
-             # Update content_x for the new page if it's the root/ICB flow
-             if pos_cb and getattr(pos_cb, "is_icb", False):
-                 from pypdfpatra.defaults import PAGE_WIDTH
-                 content_x = next_ml
-                 cb_w = PAGE_WIDTH - next_ml - next_mr
+        if curr_y + lh > curr_page.content_bottom:
+            next_page = page_tracker.next_page(curr_page.page_index, current_page_name)
+            curr_y = next_page.content_top
+            # Update content_x for the new page if it's the root/ICB flow
+            if pos_cb and getattr(pos_cb, "is_icb", False):
+                content_x = next_page.margin_left
+                cb_w = next_page.content_width
 
         curr_x = content_x
         item_space = 0.0
@@ -408,6 +404,7 @@ def _layout_flex_column(
     root_font_size,
     current_page_name,
     page_rules,
+    page_tracker: PageGeometryTracker,
 ) -> tuple[float, str]:
     justify_content = style.get("justify-content", "flex-start").strip().lower()
     align_items = style.get("align-items", "stretch").strip().lower()
@@ -450,9 +447,6 @@ def _layout_flex_column(
             start_y += (container_fixed_h - total_h) / 2.0
 
     # Pass 2: Place each item vertically with page-break checks and cross-axis alignment
-    from pypdfpatra.defaults import PAGE_HEIGHT
-    from pypdfpatra.engine.page import get_resolved_margins
-
     from .inline import shift_box
 
     curr_y = start_y
@@ -466,18 +460,11 @@ def _layout_flex_column(
         # Predictive page break: move the whole column item to the next page
         # if it would cross the current page's bottom margin.
         item_outer_h = _get_outer_height(c)
-        current_page_idx = int(curr_y / PAGE_HEIGHT)
-        _, mb, _, _ = get_resolved_margins(
-            page_rules, current_page_idx, current_page_name
-        )
-        page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
+        curr_page = page_tracker.page_for_y(curr_y, current_page_name)
 
-        if curr_y + item_outer_h > page_boundary:
-            target_page_idx = current_page_idx + 1
-            next_mt, _, _, _ = get_resolved_margins(
-                page_rules, target_page_idx, current_page_name
-            )
-            curr_y = target_page_idx * PAGE_HEIGHT + next_mt
+        if curr_y + item_outer_h > curr_page.content_bottom:
+            next_page = page_tracker.next_page(curr_page.page_index, current_page_name)
+            curr_y = next_page.content_top
 
         # For stretched items, expand content width to fill the container minus
         # horizontal margins, borders, and padding.

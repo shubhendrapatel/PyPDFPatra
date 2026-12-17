@@ -1,7 +1,7 @@
 """
 pypdfpatra.rendering.backgrounds
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Block and inline element background painters.
+Block and inline element background painters (page-local coordinates).
 """
 
 from __future__ import annotations
@@ -9,9 +9,7 @@ from __future__ import annotations
 import fpdf
 
 from pypdfpatra.colors import parse_color
-from pypdfpatra.defaults import PAGE_HEIGHT
 from pypdfpatra.engine.tree import Box
-from pypdfpatra.rendering.backend import ensure_page, get_page_margins
 
 
 def draw_background(
@@ -25,7 +23,7 @@ def draw_background(
     page_names: dict | None = None,
     skip_clipping: bool = False,
 ) -> None:
-    """Paint background colors across potentially multiple pages."""
+    """Paint a box's background color in page-local coordinates."""
     if style.get("visibility") == "hidden":
         return
     bg_color_str = style.get("background-color")
@@ -39,51 +37,16 @@ def draw_background(
     if r is None:
         return
 
-    start_page = int(border_box_y / PAGE_HEIGHT)
-    end_page = int((border_box_y + border_box_h) / PAGE_HEIGHT)
-
-    # Fixed boxes draw on the current page without page-range traversal
-    if skip_clipping:
+    if border_box_w > 0 and border_box_h > 0:
         pdf.set_fill_color(r, g, b)
-        local_y = border_box_y % PAGE_HEIGHT
-        if local_y + border_box_h > PAGE_HEIGHT:
-            local_h = PAGE_HEIGHT - local_y
-        else:
-            local_h = border_box_h
-
-        if local_h > 0:
-            pdf.rect(
-                x=border_box_x, y=local_y, w=border_box_w, h=local_h, style="F"
-            )
-        return
-
-    for p in range(start_page, end_page + 1):
-        if not getattr(pdf, "_suppress_page_jump", False):
-            ensure_page(pdf, p)
-        pdf.set_fill_color(r, g, b)
-
-        mt, mb, _ml, _mr = get_page_margins(pdf, p, page_rules, page_names)
-
-        local_y = border_box_y - (p * PAGE_HEIGHT)
-        local_h = border_box_h
-
-        is_in_flow = style.get("position", "static") not in ("absolute", "fixed")
-        limit_top = mt if is_in_flow else 0.0
-        limit_bottom = (PAGE_HEIGHT - mb) if is_in_flow else PAGE_HEIGHT
-
-        if local_y < limit_top:
-            local_h -= limit_top - local_y
-            local_y = limit_top
-
-        if local_y + local_h > limit_bottom:
-            local_h = limit_bottom - local_y
-
-        if local_h > 0:
-            pdf.rect(
-                x=border_box_x, y=local_y, w=border_box_w, h=local_h, style="F"
-            )
-
-    pdf.set_fill_color(0, 0, 0)
+        pdf.rect(
+            x=border_box_x,
+            y=border_box_y,
+            w=border_box_w,
+            h=border_box_h,
+            style="F",
+        )
+        pdf.set_fill_color(0, 0, 0)
 
 
 def draw_inline_backgrounds(
@@ -93,8 +56,9 @@ def draw_inline_backgrounds(
     dy: float = 0.0,
     page_rules: list | None = None,
     page_names: dict | None = None,
+    page_box: object | None = None,
 ) -> None:
-    """Paint pre-calculated background regions for inline elements."""
+    """Paint pre-calculated page-local background regions for inline elements."""
     if box.__class__.__name__ != "TextBox":
         return
 
@@ -124,43 +88,29 @@ def draw_inline_backgrounds(
     if r is None:
         return
 
-    bg_regions = getattr(parent_inline, "_inline_bg_regions", [])
+    # Key deduplication by (page_index, id(parent_inline)) so an inline <span>
+    # wrapping across a page break paints its background on every page it spans.
+    parent_id = id(parent_inline)
+    if page_box is not None:
+        bg_regions = page_box.inline_bg_regions.get(parent_id)
+        page_key = (page_box.page_index, parent_id)
+    else:
+        bg_regions = getattr(parent_inline, "_inline_bg_regions", None)
+        page_key = (getattr(pdf, "page", 0), parent_id)
+
     if not bg_regions:
         return
 
     if not hasattr(pdf, "_drawn_inline_boxes"):
         pdf._drawn_inline_boxes = set()
 
-    parent_id = id(parent_inline)
-    if parent_id in pdf._drawn_inline_boxes:
+    if page_key in pdf._drawn_inline_boxes:
         return
-    pdf._drawn_inline_boxes.add(parent_id)
+    pdf._drawn_inline_boxes.add(page_key)
 
     pdf.set_fill_color(r, g, b)
-
-    for x, y, w, h in bg_regions:
-        absolute_y = y + dy
-        start_page = int(absolute_y / PAGE_HEIGHT)
-        end_page = int((absolute_y + h) / PAGE_HEIGHT)
-
-        for p in range(start_page, end_page + 1):
-            if not getattr(pdf, "_suppress_page_jump", False):
-                ensure_page(pdf, p)
-            pdf.set_fill_color(r, g, b)
-
-            mt, mb, _ml, _mr = get_page_margins(pdf, p, page_rules, page_names)
-
-            local_y = absolute_y - (p * PAGE_HEIGHT)
-            local_h = h
-
-            if local_y < mt:
-                local_h -= mt - local_y
-                local_y = mt
-
-            if local_y + local_h > PAGE_HEIGHT - mb:
-                local_h = (PAGE_HEIGHT - mb) - local_y
-
-            if local_h > 0:
-                pdf.rect(x=x, y=local_y, w=w, h=local_h, style="F")
-
+    for rx, ry, rw, rh in bg_regions:
+        local_y = ry + dy if page_box is None else ry
+        if rw > 0 and rh > 0:
+            pdf.rect(x=rx, y=local_y, w=rw, h=rh, style="F")
     pdf.set_fill_color(0, 0, 0)

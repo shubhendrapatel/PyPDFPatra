@@ -11,7 +11,12 @@ from __future__ import annotations
 
 import math
 
-from pypdfpatra.defaults import DEFAULT_MARGIN_TOP, PAGE_HEIGHT
+from pypdfpatra.engine.page import (
+    PageGeometryTracker,
+    get_page_tracker,
+    reset_active_page_tracker,
+    set_active_page_tracker,
+)
 from pypdfpatra.engine.styling.utils import parse_css_length, parse_font_size
 from pypdfpatra.engine.tree import (
     AnonymousBlockBox,
@@ -253,9 +258,9 @@ def _resolve_box_geometry(
     if (box.position == "absolute" or box.position == "fixed") and pos_cb is not None:
         # Use viewport for fixed positioning stretching
         if box.position == "fixed":
-            from pypdfpatra.defaults import PAGE_HEIGHT, PAGE_WIDTH
+            from pypdfpatra.engine.context import get_page_dimensions
 
-            pcb_w, pcb_h = PAGE_WIDTH, PAGE_HEIGHT
+            pcb_w, pcb_h = get_page_dimensions()
         else:
             pcb_w, pcb_h = pos_cb.w, pos_cb.h
 
@@ -334,9 +339,13 @@ def _layout_block_children(
     page_rules: list | None = None,
     is_root: bool = False,
     float_manager: FloatManager | None = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> tuple[float, str]:
     style = getattr(box.node, "style", {}) if box.node else {}
     display = style.get("display", "block").strip().lower()
+
+    if page_tracker is None:
+        page_tracker = get_page_tracker(page_rules, page_map)
 
     if display == "flex":
         from .flex import layout_flex_context
@@ -350,22 +359,20 @@ def _layout_block_children(
             root_font_size=root_font_size,
             current_page_name=current_page_name,
             page_rules=page_rules,
+            page_tracker=page_tracker,
         )
         return flex_y, flex_page
 
     if float_manager is None or is_root:
         float_manager = FloatManager()
 
-    from ..page import get_resolved_margins
-
     current_border_box_bottom = content_y
     if pos_cb and pos_cb.is_icb:
-        idx_initial = int(current_border_box_bottom / PAGE_HEIGHT)
-        mt_initial, _, _, _ = get_resolved_margins(
-            page_rules, idx_initial, current_page_name
+        initial_page = page_tracker.page_for_y(
+            current_border_box_bottom, current_page_name
         )
-        if current_border_box_bottom % PAGE_HEIGHT < mt_initial:
-            current_border_box_bottom = (idx_initial * PAGE_HEIGHT) + mt_initial
+        if current_border_box_bottom < initial_page.content_top:
+            current_border_box_bottom = initial_page.content_top
 
     prev_margin_bottom = 0.0
     first_child = True
@@ -384,25 +391,20 @@ def _layout_block_children(
             clear_y = float_manager.get_clearance_y(child_box.clear_mode)
             current_border_box_bottom = max(current_border_box_bottom, clear_y)
 
-        # Pagination: Determine if the child box overflows the current page area.
-        current_page_idx = int(current_border_box_bottom / PAGE_HEIGHT)
-        mt, mb, ml, mr = get_resolved_margins(
-            page_rules, current_page_idx, current_page_name
+        # Pagination: Determine the current page band and boundaries.
+        curr_page = page_tracker.page_for_y(
+            current_border_box_bottom, current_page_name
         )
+        current_page_idx = curr_page.page_index
+        mt = curr_page.margin_top
 
         # If we are in the main document flow (ICB) AND at a page boundary,
-        # update horizontal baselines to match the current page's margins.
+        # ensure content does not start above top margin.
         if pos_cb and getattr(box, "position", "static") == "static":
-            # Vertical Snapping: Ensure content does not start above top margin.
-            # Phase 15: Always snap to margin if we are at or below a page boundary,
-            # even for nested BFCs, to ensure content doesn't bleed into headers.
-            local_start_y = current_border_box_bottom % PAGE_HEIGHT
-            if local_start_y < mt:
-                # Snap to current page's top margin
-                proposed_y = (current_page_idx * PAGE_HEIGHT) + mt
-                current_border_box_bottom = max(current_border_box_bottom, proposed_y)
+            if current_border_box_bottom < curr_page.content_top:
+                current_border_box_bottom = curr_page.content_top
 
-        page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
+        page_boundary = curr_page.content_bottom
 
         if (
             isinstance(child_box, AnonymousBlockBox)
@@ -418,8 +420,6 @@ def _layout_block_children(
             style = getattr(box.node, "style", {}) if box.node else {}
             text_align = style.get("text-align", "left").strip().lower()
 
-            child_box.x = current_content_x
-            child_box.y = current_border_box_bottom
             layout_inline_context(
                 child_box,
                 current_content_x,
@@ -430,6 +430,7 @@ def _layout_block_children(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 float_manager=float_manager,
+                page_tracker=page_tracker,
             )
             child_box.page_name = current_page_name
 
@@ -450,37 +451,49 @@ def _layout_block_children(
             # inherits the current page context and does NOT trigger a break.
             child_page_prop = child_style.get("page")
             if child_page_prop is not None:
-                next_page_name = child_page_prop.strip().lower()
+                parsed_page = child_page_prop.strip().lower()
+                next_page_name = "default" if parsed_page == "auto" else parsed_page
             else:
                 next_page_name = current_page_name  # Inherit, don't reset
 
             force_break = child_style.get("page-break-before") == "always"
-            if next_page_name != current_page_name:
+            page_name_changed = next_page_name != current_page_name
+            if page_name_changed:
                 force_break = True
                 current_page_name = next_page_name
 
             if force_break:
-                target_page_idx = current_page_idx + 1
-                next_mt, next_mb, next_ml, next_mr = get_resolved_margins(
-                    page_rules, target_page_idx, current_page_name
+                prev_page = curr_page
+                next_page = page_tracker.next_page(
+                    current_page_idx,
+                    current_page_name,
+                    force_name=page_name_changed,
                 )
-                current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
-                current_page_idx = target_page_idx
-                page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - next_mb
+                current_border_box_bottom = next_page.content_top
+                curr_page = next_page
+                current_page_idx = curr_page.page_index
+                mt = curr_page.margin_top
+                page_boundary = curr_page.content_bottom
 
-                # Adjust horizontal baselines by page-margin delta so nested
-                # containers preserve their ancestor padding/border/margin insets.
+                # Adjust horizontal baselines by page-margin & page-width deltas
+                # so nested containers preserve ancestor insets while adapting
+                # to portrait/landscape or per-page margin changes.
                 if pos_cb and pos_cb.is_icb:
-                    delta_ml = next_ml - ml
-                    delta_mr = next_mr - mr
+                    delta_ml = next_page.margin_left - prev_page.margin_left
+                    delta_w = next_page.content_width - prev_page.content_width
                     current_content_x += delta_ml
-                    current_cb_w -= delta_ml + delta_mr
+                    current_cb_w += delta_w
                 # Forced breaks reset margin collapsing
                 prev_margin_bottom = 0.0
                 first_child = True
 
+            curr_page = page_tracker.page_for_y(
+                current_border_box_bottom, current_page_name
+            )
+            current_page_idx = curr_page.page_index
+            mt = curr_page.margin_top
+            page_boundary = curr_page.content_bottom
             if page_map is not None:
-                current_page_idx = int(current_border_box_bottom / PAGE_HEIGHT)
                 page_map[current_page_idx] = current_page_name
             child_box.page_name = current_page_name
 
@@ -527,21 +540,24 @@ def _layout_block_children(
                     + child_box.border_bottom
                 )
 
+                local_child_y = child_margin_box_y - curr_page.virtual_y_start
                 if (
                     child_margin_box_y + total_h > page_boundary
-                    and child_margin_box_y % PAGE_HEIGHT > mt + 5
+                    and local_child_y > mt + 5
                 ):
-                    target_page_idx = current_page_idx + 1
-                    next_mt, _, next_ml, next_mr = get_resolved_margins(
-                        page_rules, target_page_idx, current_page_name
+                    prev_page = curr_page
+                    next_page = page_tracker.next_page(
+                        current_page_idx, current_page_name
                     )
-                    current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
+                    current_border_box_bottom = next_page.content_top
+                    curr_page = next_page
+                    current_page_idx = curr_page.page_index
 
                     if pos_cb and pos_cb.is_icb:
-                        delta_ml = next_ml - ml
-                        delta_mr = next_mr - mr
+                        delta_ml = next_page.margin_left - prev_page.margin_left
+                        delta_w = next_page.content_width - prev_page.content_width
                         current_content_x += delta_ml
-                        current_cb_w -= delta_ml + delta_mr
+                        current_cb_w += delta_w
 
                     child_margin_box_y = (
                         current_border_box_bottom + collapsed_margin - child_mt
@@ -552,17 +568,19 @@ def _layout_block_children(
                     child_box.node, "pseudos", {}
                 )
                 if has_content and child_margin_box_y + 15 > page_boundary:
-                    target_page_idx = current_page_idx + 1
-                    next_mt, _, next_ml, next_mr = get_resolved_margins(
-                        page_rules, target_page_idx, current_page_name
+                    prev_page = curr_page
+                    next_page = page_tracker.next_page(
+                        current_page_idx, current_page_name
                     )
-                    current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
+                    current_border_box_bottom = next_page.content_top
+                    curr_page = next_page
+                    current_page_idx = curr_page.page_index
 
                     if pos_cb and pos_cb.is_icb:
-                        delta_ml = next_ml - ml
-                        delta_mr = next_mr - mr
+                        delta_ml = next_page.margin_left - prev_page.margin_left
+                        delta_w = next_page.content_width - prev_page.content_width
                         current_content_x += delta_ml
-                        current_cb_w -= delta_ml + delta_mr
+                        current_cb_w += delta_w
 
                     child_margin_box_y = (
                         current_border_box_bottom + collapsed_margin - child_mt
@@ -578,6 +596,7 @@ def _layout_block_children(
                     current_page_name=current_page_name,
                     page_rules=page_rules,
                     pos_cb=pos_cb,
+                    page_tracker=page_tracker,
                 )
             elif child_box.__class__.__name__ == "ImageBox":
                 _resolve_box_geometry(
@@ -645,6 +664,7 @@ def _layout_block_children(
                     page_rules=page_rules,
                     is_root=False,
                     float_manager=child_float_manager,
+                    page_tracker=page_tracker,
                 )
 
             # If the child was a float, add it to manager (don't advance flow)
@@ -662,20 +682,18 @@ def _layout_block_children(
 
             # Phase 11: Support page-break-after: always
             if child_style.get("page-break-after") == "always":
-                page_idx_after = int(current_border_box_bottom / PAGE_HEIGHT)
-                target_page_idx = page_idx_after + 1
-                _, _, curr_ml, curr_mr = get_resolved_margins(
-                    page_rules, page_idx_after, current_page_name
+                page_after = page_tracker.page_for_y(
+                    current_border_box_bottom, current_page_name
                 )
-                next_mt, _, next_ml, next_mr = get_resolved_margins(
-                    page_rules, target_page_idx, current_page_name
+                next_page = page_tracker.next_page(
+                    page_after.page_index, current_page_name
                 )
-                current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
+                current_border_box_bottom = next_page.content_top
                 if pos_cb and pos_cb.is_icb:
-                    delta_ml = next_ml - curr_ml
-                    delta_mr = next_mr - curr_mr
+                    delta_ml = next_page.margin_left - page_after.margin_left
+                    delta_w = next_page.content_width - page_after.content_width
                     current_content_x += delta_ml
-                    current_cb_w -= delta_ml + delta_mr
+                    current_cb_w += delta_w
 
         elif child_box.__class__.__name__ == "MarkerBox":
             from pypdfpatra.engine.font_metrics import (
@@ -719,33 +737,66 @@ def layout_block_context(
     page_rules: list | None = None,
     is_root: bool = False,
     float_manager: FloatManager | None = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> tuple[float, str]:
     """
     Recursively calculates the CSS Box Model layout for a block element.
     """
+    tracker_token = None
+    if page_tracker is None:
+        page_tracker = get_page_tracker(page_rules, page_map)
+        if is_root:
+            tracker_token = set_active_page_tracker(page_tracker)
+    elif is_root:
+        tracker_token = set_active_page_tracker(page_tracker)
+
+    try:
+        return _layout_block_context_impl(
+            box=box,
+            cb_x=cb_x,
+            cb_y=cb_y,
+            cb_w=cb_w,
+            pos_cb=pos_cb,
+            override_w=override_w,
+            override_h=override_h,
+            root_font_size=root_font_size,
+            current_page_name=current_page_name,
+            page_map=page_map,
+            page_rules=page_rules,
+            is_root=is_root,
+            float_manager=float_manager,
+            page_tracker=page_tracker,
+        )
+    finally:
+        if tracker_token is not None:
+            reset_active_page_tracker(tracker_token)
+
+
+def _layout_block_context_impl(
+    box: Box,
+    cb_x: float,
+    cb_y: float,
+    cb_w: float,
+    pos_cb: PosCB = None,
+    override_w: float | None = None,
+    override_h: float | None = None,
+    root_font_size: float = 12.0,
+    current_page_name: str = "default",
+    page_map: dict | None = None,
+    page_rules: list | None = None,
+    is_root: bool = False,
+    float_manager: FloatManager | None = None,
+    page_tracker: PageGeometryTracker | None = None,
+) -> tuple[float, str]:
+    page0 = (
+        page_tracker.get_page(0, current_page_name)
+        if is_root
+        else page_tracker.get_page(0)
+    )
     if is_root:
-        from ..page import resolve_page_style
-
-        rule = resolve_page_style(page_rules, 0, current_page_name)
-
-        def _p(k, d):
-            return float(
-                str(rule.style.get(k, str(d)))
-                .replace("pt", "")
-                .replace("px", "")
-                .replace("in", "")
-                .replace("cm", "")
-            )
-
-        mt_root = _p("margin-top", DEFAULT_MARGIN_TOP)
-        cb_y = max(cb_y, mt_root)
+        cb_y = max(cb_y, page0.margin_top)
     if pos_cb is None:
-        # Default to initial containing block (the page)
-        # Using A4 default dimensions 519.0 (CONTENT_WIDTH)
-        # But for positioning it's usually the full page area or the first page.
-        from pypdfpatra.defaults import PAGE_WIDTH
-
-        pos_cb = PosCB(0.0, 0.0, PAGE_WIDTH, PAGE_HEIGHT, is_icb=True)
+        pos_cb = PosCB(0.0, 0.0, page0.width, page0.height, is_icb=True)
 
     style = getattr(box.node, "style", {}) if box.node else {}
     box_sizing, css_width, mt, mb = _resolve_box_geometry(
@@ -775,25 +826,20 @@ def layout_block_context(
                 + box.border_bottom
             )
 
-        current_page_idx = int(cb_y / PAGE_HEIGHT)
+        curr_page = page_tracker.page_for_y(cb_y, current_page_name)
+        current_page_idx = curr_page.page_index
 
         # Update page_map if needed
         if page_map is not None:
             page_map[current_page_idx] = current_page_name
 
-        from ..page import get_resolved_margins
-
-        mt_curr, mb_curr, _, _ = get_resolved_margins(
-            page_rules, current_page_idx, current_page_name
-        )
-        page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb_curr
-
-        if cb_y + total_h > page_boundary and cb_y % PAGE_HEIGHT > mt_curr + 5:
-            target_page_idx = current_page_idx + 1
-            mt_next, _, _, _ = get_resolved_margins(
-                page_rules, target_page_idx, current_page_name
-            )
-            cb_y = target_page_idx * PAGE_HEIGHT + mt_next
+        local_cb_y = cb_y - curr_page.virtual_y_start
+        if (
+            cb_y + total_h > curr_page.content_bottom
+            and local_cb_y > curr_page.margin_top + 5
+        ):
+            next_page = page_tracker.next_page(current_page_idx, current_page_name)
+            cb_y = next_page.content_top
 
     box.x = cb_x
     box.y = cb_y
@@ -848,6 +894,7 @@ def layout_block_context(
         page_rules=page_rules,
         is_root=is_root,
         float_manager=float_manager,
+        page_tracker=page_tracker,
     )
 
     if css_height is not None:
@@ -913,6 +960,7 @@ def layout_block_context(
         root_font_size=root_font_size,
         current_page_name=current_page_name,
         page_rules=page_rules,
+        page_tracker=page_tracker,
     )
 
     return current_border_box_bottom, current_page_name

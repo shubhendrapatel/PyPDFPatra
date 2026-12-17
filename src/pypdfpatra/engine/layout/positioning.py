@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import math
 
-from pypdfpatra.engine.context import get_page_dimensions
 from pypdfpatra.engine.layout.common import PosCB
 from pypdfpatra.engine.layout.inline import shift_box
+from pypdfpatra.engine.page import PageGeometryTracker, get_page_tracker
 from pypdfpatra.engine.tree import Box
 
 
@@ -46,15 +46,22 @@ def layout_positioned_children(
     root_font_size: float = 12.0,
     current_page_name: str = "default",
     page_rules: list | None = None,
+    page_tracker: PageGeometryTracker | None = None,
 ) -> None:
-    """Lay out ``position: absolute`` and ``position: fixed`` children of ``box``."""
+    """Lay out ``position: absolute`` and ``position: fixed`` children of ``box``.
+
+    Fixed elements anchor to the full viewport of the page containing ``box``
+    (resolved via ``page_tracker``), while absolute elements anchor to the
+    padding box of their nearest positioned ancestor (``pos_cb``).
+    """
     from .block import _resolve_box_geometry, layout_block_context
     from .table import layout_table_context
 
     if not box.children:
         return
 
-    page_w, page_h = get_page_dimensions()
+    if page_tracker is None:
+        page_tracker = get_page_tracker(page_rules)
 
     for child_box in box.children:
         child_pos = getattr(child_box, "position", "static")
@@ -70,13 +77,15 @@ def layout_positioned_children(
             root_font_size=root_font_size,
         )
 
-        # Fixed elements anchor to the full page viewport; absolute elements
-        # anchor to the padding box of their nearest positioned ancestor.
+        # Fixed elements anchor to the full page viewport (resolved from the
+        # active PageGeometryTracker so landscape/custom page sizes work);
+        # absolute elements anchor to the nearest positioned ancestor's padding box.
         if child_pos == "fixed":
+            curr_page = page_tracker.page_for_y(box.y, current_page_name)
             ref_x = 0.0
-            ref_y = int(box.y / page_h) * page_h
-            ref_w = page_w
-            ref_h = page_h
+            ref_y = curr_page.virtual_y_start
+            ref_w = curr_page.width
+            ref_h = curr_page.height
         else:
             ref_x, ref_y, ref_w, ref_h = pos_cb.x, pos_cb.y, pos_cb.w, pos_cb.h
 
@@ -111,6 +120,7 @@ def layout_positioned_children(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 pos_cb=cb_for_child,
+                page_tracker=page_tracker,
             )
         elif child_box.__class__.__name__ == "ImageBox":
             child_box.x = init_x
@@ -127,6 +137,7 @@ def layout_positioned_children(
                 current_page_name=current_page_name,
                 page_rules=page_rules,
                 is_root=False,
+                page_tracker=page_tracker,
             )
 
         # Post-layout adjustment for right/bottom anchoring once intrinsic
