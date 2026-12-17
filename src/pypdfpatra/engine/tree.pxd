@@ -54,6 +54,12 @@ cdef class Box:
     
     # Stores PDF affine transformation matrix [a, b, c, d, e, f] or None
     cdef public list transform_matrix
+    
+    # Pre-calculated font metrics (family, fpdf_style, size)
+    cdef public object computed_font
+    
+    # Fast dispatch type flag (1: Block, 2: Inline, 3: Text, 4: Line, 5: Image, 6: Table, etc.)
+    cdef public int box_type
 
 cdef class BlockBox(Box):
     pass

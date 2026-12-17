@@ -5,6 +5,7 @@ Implements the W3C Inline Formatting Context (IFC).
 """
 
 import re
+from functools import lru_cache
 
 import pyphen
 
@@ -267,6 +268,13 @@ def _commit_line(
     return max_h, current_y + max_h
 
 
+@lru_cache(maxsize=2048)
+def _hyphenate_word(lang: str, word: str) -> tuple[tuple[str, str], ...]:
+    """Cached wrapper for pyphen hyphenation (materialized as tuple)."""
+    dic = _get_pyphen(lang)
+    return tuple(dic.iterate(word))
+
+
 def _process_text_box(
     child: TextBox,
     line_w: float,
@@ -297,6 +305,7 @@ def _process_text_box(
     css_lh = style.get("line-height", "normal")
 
     family, fpdf_style, size = parse_font(style)
+    computed_font = (family, fpdf_style, size)
 
     # Phase 12: Support letter-spacing
     ls_str = style.get("letter-spacing", "normal").strip().lower()
@@ -442,8 +451,9 @@ def _process_text_box(
                     s_box.h = 0.0
                     s_box.x = line_x + current_line_width
                     s_box.y = 0.0
+                    s_box.computed_font = computed_font
                     current_line_boxes.append((s_box, s_box.w, s_box.h))
-                    
+
                     current_line_width += space_width
                     current_line_ends_with_space = True
                 continue
@@ -481,10 +491,9 @@ def _process_text_box(
                 hyphens_mode = style.get("hyphens", "manual").lower()
                 if hyphens_mode == "auto":
                     lang = _get_lang(child.node).split("-")[0]
-                    dic = _get_pyphen(lang)
 
-                    # Try to hyphenate the word
-                    hyphenated = dic.iterate(token)
+                    # Try to hyphenate the word (Cached)
+                    hyphenated = _hyphenate_word(lang, token)
                     remaining_space = line_w - current_line_width
                     hyphen_w = measure_text("-", family, size, fpdf_style)
 
@@ -536,6 +545,7 @@ def _process_text_box(
                         )
                         p_box.x = line_x + current_line_width
                         p_box.y = 0.0
+                        p_box.computed_font = computed_font
                         current_line_boxes.append((p_box, best_prefix_w, p_box.h))
 
                         consumed_h, current_y = _commit_line(
@@ -629,6 +639,7 @@ def _process_text_box(
             )
             word_box.x = line_x + current_line_width
             word_box.y = 0.0  # Will be shifted
+            word_box.computed_font = computed_font
 
             current_line_width += word_w
             current_line_boxes.append((word_box, word_w, word_box.h))

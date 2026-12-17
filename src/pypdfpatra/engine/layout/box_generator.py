@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 
+from pypdfpatra.engine.font_metrics import parse_font
 from pypdfpatra.engine.image import get_image_info
 from pypdfpatra.engine.styling.transform_matrix import (
     compose_transforms,
@@ -114,6 +115,10 @@ def generate_box_tree(
         # Defaults to inline for spans, anchors, strong, etc.
         box = InlineBox(node=node)
 
+    # Pre-calculate font once and store it on the box for the renderer
+    # This prevents redundant parse_font() calls in hot loops.
+    box.computed_font = parse_font(style)
+
     # Process children, keeping track of list items for ol/ul tags
     child_li_counter = 1
     if tag == "ol" or tag == "ul":
@@ -180,8 +185,6 @@ def generate_box_tree(
 
             if transforms:
                 # 6.5 Resolve font sizes for em/rem normalization
-                from pypdfpatra.engine.font_metrics import parse_font
-
                 # Find root font size for 'rem'
                 root_node = node
                 while root_node.parent:

@@ -5,6 +5,7 @@ This module handles the CSS 'Cascade'. It matches CSS selectors
 (like .class or #id) to the Cython Nodes in the tree.
 """
 
+import re
 from typing import List, Tuple
 
 import tinycss2
@@ -12,81 +13,172 @@ import tinycss2
 from pypdfpatra.defaults import SUPPORTED_PSEUDO_ELEMENTS
 from pypdfpatra.engine.tree import Node
 
-__all__ = ["apply_styles"]
+__all__ = ["apply_styles", "PreprocessedRule"]
 
 
-def apply_styles(node: Node, rules: List[tinycss2.ast.QualifiedRule]) -> None:
+class PreprocessedRule:
+    """
+    Stores pre-calculated specificity and parsed declarations for a CSS rule.
+    Prevents redundant string serialization and parsing for every node in the DOM.
+    """
+
+    __slots__ = (
+        "selectors",
+        "declarations",
+        "id_targets",
+        "class_targets",
+        "tag_targets",
+        "universal",
+    )
+
+    def __init__(self, rule: tinycss2.ast.QualifiedRule):
+        self.selectors = []  # List of (clean_selector, specificity, pseudo_target)
+        self.declarations = []  # List of (name, value, is_important)
+
+        # Indexing buckets to speed up matching
+        self.id_targets = set()
+        self.class_targets = set()
+        self.tag_targets = set()
+        self.universal = False
+
+        # 1. Pre-parse Selectors
+        selector_prelude = "".join(
+            [
+                t.serialize()
+                if hasattr(t, "serialize")
+                else str(t.value)
+                if hasattr(t, "value")
+                else str(t)
+                for t in rule.prelude
+            ]
+        ).strip()
+
+        for selector_str in [s.strip() for s in selector_prelude.split(",")]:
+            clean_selector = selector_str
+            pseudo_target = "style"
+            for p_name in SUPPORTED_PSEUDO_ELEMENTS:
+                p_str = f"::{p_name}"
+                if p_str in clean_selector:
+                    pseudo_target = p_name
+                    clean_selector = clean_selector.replace(p_str, "").strip()
+                    break
+
+            spec = _calculate_specificity(selector_str)
+            self.selectors.append((clean_selector, spec, pseudo_target))
+
+            # Index by rightmost compound selector to speed up rule filtering
+            parts = [p for p in re.split(r"[\s>+~]+", clean_selector.strip()) if p]
+            if not parts:
+                self.universal = True
+                continue
+
+            last = parts[-1]
+            # Strip attribute selectors and pseudo-classes for target extraction
+            base = re.sub(r"\[[^\]]*\]", "", last).split(":")[0]
+            if "#" in base:
+                target_id = base.split("#", 1)[1].split(".")[0]
+                if target_id:
+                    self.id_targets.add(target_id)
+                else:
+                    self.universal = True
+            elif "." in base:
+                cls = base.split(".", 1)[1].split(".")[0]
+                if cls:
+                    self.class_targets.add(cls)
+                else:
+                    self.universal = True
+            elif base and base != "*":
+                self.tag_targets.add(base.lower())
+            else:
+                self.universal = True
+
+        # 2. Pre-parse Declarations
+        decls = tinycss2.parse_declaration_list(rule.content)
+        for decl in decls:
+            if isinstance(decl, tinycss2.ast.Declaration):
+                val_str, important = _serialize_declaration_value(decl)
+                self.declarations.append(
+                    {"name": decl.name, "value": val_str, "important": important}
+                )
+
+
+def apply_styles(
+    node: Node, rules: List[PreprocessedRule], ancestors: List[Node] = None
+) -> None:
     """
     Recursively matches CSS rules to a Node and its children, applying them
     according to W3C Specificity and !important rules.
     """
-    # Build ancestor list for descendant matching
-    ancestors = []
-    curr = node.parent
-    while curr:
-        ancestors.append(curr)
-        curr = curr.parent
+    if isinstance(rules, dict):
+        rules = rules.get("qualified_rules", [])
 
-    # 1. Collect all matching declarations from Rules
+    if rules and not isinstance(rules[0], PreprocessedRule):
+        rules = [
+            r
+            if isinstance(r, PreprocessedRule)
+            else PreprocessedRule(r)
+            for r in rules
+            if isinstance(r, (PreprocessedRule, tinycss2.ast.QualifiedRule))
+        ]
+
+    if ancestors is None:
+        ancestors = []
+        curr = node.parent
+        while curr:
+            ancestors.append(curr)
+            curr = curr.parent
+
+    # 1. Filter Rules by Index
+    tag = getattr(node, "tag", "").lower()
+    node_id = getattr(node, "props", {}).get("id")
+    classes = getattr(node, "props", {}).get("class", "").split()
+
+    candidate_rules = []
+    for rule in rules:
+        matched_by_index = False
+        if rule.universal:
+            matched_by_index = True
+        elif tag in rule.tag_targets:
+            matched_by_index = True
+        elif node_id and node_id in rule.id_targets:
+            matched_by_index = True
+        else:
+            for cls in classes:
+                if cls in rule.class_targets:
+                    matched_by_index = True
+                    break
+
+        if matched_by_index:
+            candidate_rules.append(rule)
+
+    # 2. Collect all matching declarations from candidate Rules
     # List of (specificity_tuple, declaration_name, value, is_important)
     matched_declarations = []
 
-    for rule in rules:
-        if isinstance(rule, tinycss2.ast.QualifiedRule):
-            # A rule can have multiple comma-separated selectors (e.g. h1, .title)
-            # Each selector has its own specificity.
-            selector_prelude = "".join(
-                [
-                    t.serialize()
-                    if hasattr(t, "serialize")
-                    else str(t.value)
-                    if hasattr(t, "value")
-                    else str(t)
-                    for t in rule.prelude
-                ]
-            ).strip()
-
-            for selector_str in [s.strip() for s in selector_prelude.split(",")]:
-                # CSS Pseudo-elements (::...) affect specificity как теги
-                clean_selector = selector_str
-                pseudo_target = "style"
-                for p_name in SUPPORTED_PSEUDO_ELEMENTS:
-                    p_str = f"::{p_name}"
-                    if p_str in clean_selector:
-                        pseudo_target = p_name
-                        clean_selector = clean_selector.replace(p_str, "").strip()
-                        break
-
-                if _matches_selector(node, clean_selector, ancestors):
-                    spec = _calculate_specificity(selector_str)
-
-                    # Parse declarations in this rule
-                    decls = tinycss2.parse_declaration_list(rule.content)
-                    for decl in decls:
-                        if isinstance(decl, tinycss2.ast.Declaration):
-                            val_str, important = _serialize_declaration_value(decl)
-                            matched_declarations.append(
-                                {
-                                    "spec": spec,
-                                    "name": decl.name,
-                                    "value": val_str,
-                                    "important": important,
-                                    "target": pseudo_target,
-                                }
-                            )
+    for rule in candidate_rules:
+        for clean_selector, spec, pseudo_target in rule.selectors:
+            if _matches_selector(node, clean_selector, ancestors):
+                for decl in rule.declarations:
+                    matched_declarations.append(
+                        (
+                            spec,
+                            decl["name"],
+                            decl["value"],
+                            decl["important"],
+                            pseudo_target,
+                        )
+                    )
     # 2. Apply Normal Author declarations first
     # Sort by specificity so higher specificity overwrites lower
-    normal_authors = [d for d in matched_declarations if not d["important"]]
-    normal_authors.sort(key=lambda d: d["spec"])
+    normal_authors = [d for d in matched_declarations if not d[3]]
+    normal_authors.sort(key=lambda d: d[0])
 
-    for d in normal_authors:
-        target_dict = (
-            node.style if d["target"] == "style" else node.pseudos.get(d["target"])
-        )
-        if d["target"] != "style" and target_dict is None:
-            node.pseudos[d["target"]] = {}
-            target_dict = node.pseudos[d["target"]]
-        target_dict[d["name"]] = d["value"]
+    for _spec, name, value, _important, target in normal_authors:
+        target_dict = node.style if target == "style" else node.pseudos.get(target)
+        if target != "style" and target_dict is None:
+            node.pseudos[target] = {}
+            target_dict = node.pseudos[target]
+        target_dict[name] = value
 
     # 3. Apply Inline Styles (Normal)
     inline_important_props = []
@@ -104,22 +196,21 @@ def apply_styles(node: Node, rules: List[tinycss2.ast.QualifiedRule]) -> None:
                     inline_important_props.append((decl.name, val_str))
 
     # 4. Apply Author !important declarations (These override normal inline)
-    important_authors = [d for d in matched_declarations if d["important"]]
-    important_authors.sort(key=lambda d: d["spec"])
-    for d in important_authors:
-        target_dict = (
-            node.style if d["target"] == "style" else node.pseudos.get(d["target"])
-        )
+    important_authors = [d for d in matched_declarations if d[3]]
+    important_authors.sort(key=lambda d: d[0])
+    for _spec, name, value, _important, target in important_authors:
+        target_dict = node.style if target == "style" else node.pseudos.get(target)
         if target_dict is not None:
-            target_dict[d["name"]] = d["value"]
+            target_dict[name] = value
 
     # 5. Apply Inline !important (Wins everything)
     for name, val in inline_important_props:
         node.style[name] = val
 
     # 6. Recursively apply to children
+    child_ancestors = [node] + ancestors
     for child in node.children:
-        apply_styles(child, rules)
+        apply_styles(child, rules, child_ancestors)
 
 
 def _serialize_declaration_value(

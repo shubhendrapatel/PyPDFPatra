@@ -40,6 +40,24 @@ INHERITED_PROPERTIES = frozenset(
 )
 
 
+SHORTHAND_PROPERTIES = frozenset(
+    {
+        "margin",
+        "padding",
+        "border",
+        "border-width",
+        "border-style",
+        "border-color",
+        "flex",
+        "background",
+        "border-top",
+        "border-right",
+        "border-bottom",
+        "border-left",
+    }
+)
+
+
 def resolve_styles(node: Node, parent_style: dict = None) -> None:
     """
     Recursively computes the final CSS cascade for a single node and its children.
@@ -85,7 +103,9 @@ def resolve_styles(node: Node, parent_style: dict = None) -> None:
             computed_style[prop] = parent_style[prop]
 
     # 5.5 Expand all shorthands (e.g., margin -> margin-top, margin-bottom...)
-    computed_style = expand_shorthand_properties(computed_style)
+    # Fast path: Only expand if at least one shorthand is present
+    if any(prop in SHORTHAND_PROPERTIES for prop in computed_style):
+        computed_style = expand_shorthand_properties(computed_style)
 
     # Assign finalized dict back to node
     node.style = computed_style

@@ -293,7 +293,9 @@ def _layout_flex_row(
 
         # Phase 15: Predictive Break - If the entire line doesn't fit, move to next page
         current_page_idx = int(curr_y / PAGE_HEIGHT)
-        _, mb, _, _ = get_resolved_margins(page_rules, current_page_idx, current_page_name)
+        _, mb, _, _ = get_resolved_margins(
+            page_rules, current_page_idx, current_page_name
+        )
         page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
 
         if curr_y + lh > page_boundary:

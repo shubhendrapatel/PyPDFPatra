@@ -85,6 +85,9 @@ class FontMetrics:
             cls._pdf.add_page()
             cls._registered_fonts_data = {}  # Store for rendering phase
 
+            # Cache for get_text_width: (text, family, size, style) -> width
+            cls._width_cache = {}
+
         return cls._instance
 
     def register_font(self, family: str, style: str, path: str):
@@ -109,13 +112,36 @@ class FontMetrics:
         Attempts to set a font, falling back to base styles if a specific
         bold/italic TTF is unmapped.
         """
+        # Optimized state tracking: Attach state directly to the PDF instance
+        # to avoid slow dictionary/weakref lookups in hot loops.
+        state = getattr(pdf_instance, "_patra_font_state", None)
+        if state is None:
+            state = {"family": None, "style": None, "size": None}
+            pdf_instance._patra_font_state = state
+
+        if (
+            state["family"] == font_family
+            and state["style"] == font_style
+            and state["size"] == font_size
+        ):
+            return
+
         try:
             pdf_instance.set_font(font_family, style=font_style, size=font_size)
+            state["family"] = font_family
+            state["style"] = font_style
+            state["size"] = font_size
         except fpdf.errors.FPDFException:
             try:
                 pdf_instance.set_font(font_family, style="", size=font_size)
+                state["family"] = font_family
+                state["style"] = ""
+                state["size"] = font_size
             except fpdf.errors.FPDFException:
                 pdf_instance.set_font(DEFAULT_FONT_FAMILY, style="", size=font_size)
+                state["family"] = DEFAULT_FONT_FAMILY
+                state["style"] = ""
+                state["size"] = font_size
 
     def get_text_width(
         self,
@@ -127,8 +153,18 @@ class FontMetrics:
         """
         Returns the width of the given string in points.
         """
+        key = (text, font_family, font_size, font_style)
+        if key in self._width_cache:
+            return self._width_cache[key]
+
         self.set_font_safe(self._pdf, font_family, font_size, font_style)
-        return self._pdf.get_string_width(text)
+        w = self._pdf.get_string_width(text)
+
+        # Bound cache size so long-running processes cannot leak memory
+        if len(self._width_cache) >= 8192:
+            self._width_cache.clear()
+        self._width_cache[key] = w
+        return w
 
     def get_line_height(
         self,

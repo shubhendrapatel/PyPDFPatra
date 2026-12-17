@@ -4,6 +4,8 @@ pypdfpatra.colors
 Handles CSS color parsing and standardized color names.
 """
 
+from functools import lru_cache
+
 from pypdfpatra.defaults import DEFAULT_COLOR
 
 NAMED_COLORS = {
@@ -158,6 +160,7 @@ NAMED_COLORS = {
 }
 
 
+@lru_cache(maxsize=1024)
 def parse_color(color_str: str) -> tuple[int, int, int]:
     """Parses a hex color string or common named color to an RGB tuple."""
     if not color_str:
