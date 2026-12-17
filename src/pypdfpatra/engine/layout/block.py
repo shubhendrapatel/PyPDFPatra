@@ -450,7 +450,6 @@ def _layout_block_children(
     # Use a running horizontal baseline that can change per page
     current_content_x = content_x
     current_cb_w = box.w
-    from pypdfpatra.defaults import PAGE_WIDTH
 
     for child_box in box.children:
         # Phase 9: Remove absolute/fixed from flow
@@ -546,10 +545,13 @@ def _layout_block_children(
                 current_page_idx = target_page_idx
                 page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - next_mb
 
-                # Update horizontal baselines for the new forced page
+                # Adjust horizontal baselines by page-margin delta so nested
+                # containers preserve their ancestor padding/border/margin insets.
                 if pos_cb and pos_cb.is_icb:
-                    current_content_x = next_ml
-                    current_cb_w = PAGE_WIDTH - next_ml - next_mr
+                    delta_ml = next_ml - ml
+                    delta_mr = next_mr - mr
+                    current_content_x += delta_ml
+                    current_cb_w -= delta_ml + delta_mr
                 # Forced breaks reset margin collapsing
                 prev_margin_bottom = 0.0
                 first_child = True
@@ -613,8 +615,10 @@ def _layout_block_children(
                     current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
 
                     if pos_cb and pos_cb.is_icb:
-                        current_content_x = next_ml
-                        current_cb_w = PAGE_WIDTH - next_ml - next_mr
+                        delta_ml = next_ml - ml
+                        delta_mr = next_mr - mr
+                        current_content_x += delta_ml
+                        current_cb_w -= delta_ml + delta_mr
 
                     child_margin_box_y = (
                         current_border_box_bottom + collapsed_margin - child_mt
@@ -632,8 +636,10 @@ def _layout_block_children(
                     current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
 
                     if pos_cb and pos_cb.is_icb:
-                        current_content_x = next_ml
-                        current_cb_w = PAGE_WIDTH - next_ml - next_mr
+                        delta_ml = next_ml - ml
+                        delta_mr = next_mr - mr
+                        current_content_x += delta_ml
+                        current_cb_w -= delta_ml + delta_mr
 
                     child_margin_box_y = (
                         current_border_box_bottom + collapsed_margin - child_mt
@@ -735,13 +741,18 @@ def _layout_block_children(
             if child_style.get("page-break-after") == "always":
                 page_idx_after = int(current_border_box_bottom / PAGE_HEIGHT)
                 target_page_idx = page_idx_after + 1
+                _, _, curr_ml, curr_mr = get_resolved_margins(
+                    page_rules, page_idx_after, current_page_name
+                )
                 next_mt, _, next_ml, next_mr = get_resolved_margins(
                     page_rules, target_page_idx, current_page_name
                 )
                 current_border_box_bottom = target_page_idx * PAGE_HEIGHT + next_mt
                 if pos_cb and pos_cb.is_icb:
-                    current_content_x = next_ml
-                    current_cb_w = PAGE_WIDTH - next_ml - next_mr
+                    delta_ml = next_ml - curr_ml
+                    delta_mr = next_mr - curr_mr
+                    current_content_x += delta_ml
+                    current_cb_w -= delta_ml + delta_mr
 
         elif child_box.__class__.__name__ == "MarkerBox":
             from pypdfpatra.engine.font_metrics import (

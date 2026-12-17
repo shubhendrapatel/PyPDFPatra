@@ -10,9 +10,6 @@ import fpdf
 
 from pypdfpatra.api import build_tree
 from pypdfpatra.defaults import (
-    CONTENT_WIDTH,
-    DEFAULT_MARGIN_LEFT,
-    DEFAULT_MARGIN_TOP,
     PAGE_HEIGHT,
     PAGE_WIDTH,
 )
@@ -24,6 +21,7 @@ from pypdfpatra.engine import (
     resolve_styles,
 )
 from pypdfpatra.engine.font_metrics import FontMetrics
+from pypdfpatra.engine.page import get_resolved_margins
 from pypdfpatra.logger import logger
 from pypdfpatra.render import (
     _ensure_page,
@@ -90,12 +88,14 @@ class HTML:
         logger.info("[4/5] Calculating Layout Geometry...")
         page_map = {0: "default"}
         if root_box is not None:
-            # Shift everything by the top-left margin
+            # Resolve page 0 @page margins so layout respects @page { margin: ... }
+            mt, _mb, ml, mr = get_resolved_margins(page_rules, 0, "default")
+            initial_content_width = PAGE_WIDTH - ml - mr
             layout_block_context(
                 root_box,
-                DEFAULT_MARGIN_LEFT,
-                DEFAULT_MARGIN_TOP,
-                CONTENT_WIDTH,
+                ml,
+                mt,
+                initial_content_width,
                 page_map=page_map,
                 page_rules=page_rules,
                 is_root=True,

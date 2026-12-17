@@ -9,6 +9,12 @@ import fpdf
 
 from pypdfpatra.colors import parse_color
 from pypdfpatra.defaults import DEFAULT_COLOR, DEFAULT_FONT_FAMILY, PAGE_HEIGHT
+from pypdfpatra.engine.constants import (
+    BOX_TYPE_IMAGE,
+    BOX_TYPE_MARKER,
+    BOX_TYPE_TABLE,
+    BOX_TYPE_TEXT,
+)
 from pypdfpatra.engine.font_metrics import parse_font
 from pypdfpatra.engine.page import PageRule, resolve_page_style
 from pypdfpatra.engine.tree import Box, TextBox
@@ -112,6 +118,8 @@ def _ensure_page(
         # FPDF 2 caches font/color per page-insertion but often misses manual
         # page switching. Invalidate internal trackers to force re-emission.
         pdf.font_family = None
+        if hasattr(pdf, "_patra_font_state"):
+            pdf._patra_font_state["family"] = None
         pdf.draw_color = None
         pdf.fill_color = None
         pdf.text_color = None
@@ -124,7 +132,36 @@ def _draw_page_decorations(
     page_rules: list = None,
     page_names: dict = None,
 ) -> None:
-    """Draws background and borders for the page box/area."""
+    """Draws background for the page box/area (behind page content)."""
+    if not page_rules:
+        return
+
+    from pypdfpatra.defaults import PAGE_HEIGHT, PAGE_WIDTH
+    from pypdfpatra.engine.page import resolve_page_style
+
+    page_name = "default"
+    if page_names and page_idx in page_names:
+        page_name = page_names[page_idx]
+
+    page_style = resolve_page_style(page_rules, page_idx, page_name)
+    style = page_style.style
+
+    # 1. Page Background (covers whole sheet, painted behind content)
+    bg_color = style.get("background-color")
+    if bg_color and bg_color != "transparent":
+        rgb = parse_color(bg_color)
+        if rgb:
+            pdf.set_fill_color(*rgb)
+            pdf.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT, style="F")
+
+
+def _draw_page_border(
+    pdf: fpdf.FPDF,
+    page_idx: int,
+    page_rules: list = None,
+    page_names: dict = None,
+) -> None:
+    """Draws @page border around the page content area (above clipped content)."""
     if not page_rules:
         return
 
@@ -139,15 +176,6 @@ def _draw_page_decorations(
     page_style = resolve_page_style(page_rules, page_idx, page_name)
     style = page_style.style
 
-    # 1. Page Background (covers whole sheet)
-    bg_color = style.get("background-color")
-    if bg_color and bg_color != "transparent":
-        rgb = parse_color(bg_color)
-        if rgb:
-            pdf.set_fill_color(*rgb)
-            pdf.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT, style="F")
-
-    # 2. Page Area Border (inside margins)
     mt, mb, ml, mr = get_resolved_margins(page_rules, page_idx, page_name)
 
     border_top_w = parse_length(
@@ -171,8 +199,6 @@ def _draw_page_decorations(
         border_box_w = PAGE_WIDTH - ml - mr
         border_box_h = PAGE_HEIGHT - mt - mb
 
-        # Temporarily suppress page jump to avoid recursion and allow drawing on
-        # the page we are currently decorating.
         orig_suppress = getattr(pdf, "_suppress_page_jump", False)
         pdf._suppress_page_jump = True
 
@@ -633,7 +659,8 @@ def _draw_inline_backgrounds(
                 pdf.rect(x=x, y=local_y, w=w, h=local_h, style="F")
 
     pdf.set_fill_color(0, 0, 0)
-
+# Pre-parse common colors
+DEFAULT_RGB = (0, 0, 0)
 
 def _draw_text(
     pdf: fpdf.FPDF,
@@ -712,9 +739,12 @@ def _draw_text(
             if local_y < mt or local_y + box.h > PAGE_HEIGHT - mb:
                 return
 
-    color_str = style.get("color", DEFAULT_COLOR)
-    rgb = parse_color(color_str)
-    r, g, b = rgb if rgb else (0, 0, 0)
+    color_str = style.get("color")
+    if color_str:
+        rgb = parse_color(color_str)
+        r, g, b = rgb if rgb else DEFAULT_RGB
+    else:
+        r, g, b = DEFAULT_RGB
 
     if box.__class__.__name__ == "MarkerBox" and text_content in (
         "__disc__",
@@ -738,7 +768,11 @@ def _draw_text(
         return
 
     pdf.set_xy(content_x, local_y)
-    family, fpdf_style, size = parse_font(style)
+    # Use computed font if available to skip expensive parsing
+    if box.computed_font:
+        family, fpdf_style, size = box.computed_font
+    else:
+        family, fpdf_style, size = parse_font(style)
 
     # Map CSS text-align to FPDF align code
     # NOTE: We map all to "L" because the layout engine (IFC) pre-calculates
@@ -872,7 +906,7 @@ def draw_boxes(
     string_map: dict = None,
     page_rules: list = None,
     page_names: dict = None,
-):
+) -> None:
     """
     Recursively iterates through the W3C Box Tree (Render Tree)
     and paints the boxes onto the PDF.
@@ -909,6 +943,7 @@ def draw_boxes(
             continue
 
         style = getattr(box.node, "style", {})
+        b_type = box.box_type
 
         border_left = getattr(box, "border_left", 0)
         border_right = getattr(box, "border_right", 0)
@@ -937,7 +972,7 @@ def draw_boxes(
             + border_bottom
         )
 
-        if box.__class__.__name__ == "TableBox":
+        if b_type == BOX_TYPE_TABLE:
             caption_h = 0.0
             for child in box.children:
                 if getattr(child.node, "tag", "") == "caption":
@@ -1009,7 +1044,7 @@ def draw_boxes(
                     box_stack = [box]
                     while box_stack:
                         curr = box_stack.pop()
-                        if isinstance(curr, TextBox):
+                        if curr.box_type == BOX_TYPE_TEXT:
                             text_content += curr.text_content
                         if hasattr(curr, "children"):
                             box_stack.extend(reversed(curr.children))
@@ -1042,7 +1077,7 @@ def draw_boxes(
                 x=border_box_x, y=local_y, w=border_box_w, h=border_box_h, link=target
             )
 
-        if isinstance(box, TextBox) or box.__class__.__name__ == "MarkerBox":
+        if b_type == BOX_TYPE_TEXT or b_type == BOX_TYPE_MARKER:
             _draw_text(
                 pdf,
                 box,
@@ -1063,7 +1098,7 @@ def draw_boxes(
             # We get the text content from the box children if they are text boxes
             heading_text = ""
             for child in box.children:
-                if isinstance(child, TextBox):
+                if child.box_type == BOX_TYPE_TEXT:
                     heading_text += child.text_content
 
             if heading_text:
@@ -1078,7 +1113,7 @@ def draw_boxes(
                 pdf.start_section(heading_text, level=level - 1)
                 pdf.y = old_y
 
-        if box.__class__.__name__ == "ImageBox":
+        if b_type == BOX_TYPE_IMAGE:
             _draw_image(
                 pdf,
                 box,
@@ -1104,7 +1139,7 @@ def draw_boxes(
                 page_names=page_names,
             )
 
-        if dy == 0.0 and box.__class__.__name__ == "TableBox":
+        if dy == 0.0 and b_type == BOX_TYPE_TABLE:
             thead_rows = getattr(box, "thead_rows", [])
             if thead_rows:
                 start_page = int(border_box_y / PAGE_HEIGHT)
@@ -1125,8 +1160,6 @@ def draw_boxes(
                             page_rules=page_rules,
                             page_names=page_names,
                         )
-
-        pass
 
 
 def draw_page_margin_boxes(
@@ -1150,6 +1183,8 @@ def draw_page_margin_boxes(
         # FPDF caches state per page-insertion but often misses manual
         # page switching. Invalidate trackers to force re-emission.
         pdf.font_family = None
+        if hasattr(pdf, "_patra_font_state"):
+            pdf._patra_font_state["family"] = None
         pdf.draw_color = None
         pdf.fill_color = None
         pdf.text_color = None
@@ -1160,6 +1195,10 @@ def draw_page_margin_boxes(
             page_name = page_names[page_idx]
 
         page_style = resolve_page_style(page_rules, page_idx, page_name=page_name)
+
+        # Paint @page border above clipped page content so fragmented box
+        # backgrounds never erase the page frame.
+        _draw_page_border(pdf, page_idx, page_rules=page_rules, page_names=page_names)
 
         from pypdfpatra.engine.page import get_resolved_margins
 
