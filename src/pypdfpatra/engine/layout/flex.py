@@ -6,6 +6,7 @@ W3C Flexbox Formatting Context (FFC) implementation.
 
 from __future__ import annotations
 
+from pypdfpatra.engine.styling.utils import parse_css_length
 from pypdfpatra.engine.tree import AnonymousBlockBox, Box
 
 from .block import PosCB, layout_block_context
@@ -88,14 +89,17 @@ def layout_flex_context(
     style = getattr(box.node, "style", {}) if box.node else {}
     flex_direction = style.get("flex-direction", "row").strip().lower()
 
-    # Determine container's fixed content height
+    # Determine container's fixed content height using canonical CSS length parser
     container_fixed_h = 0.0
     style_h_str = str(style.get("height", "auto")).strip().lower()
-    if style_h_str != "auto" and "px" in style_h_str:
-        try:
-            container_fixed_h = float(style_h_str.replace("px", ""))
-        except (ValueError, TypeError):
-            pass
+    if style_h_str != "auto":
+        parsed_h = parse_css_length(
+            style_h_str,
+            default_auto=0.0,
+            root_font_size=root_font_size,
+        )
+        if parsed_h is not None:
+            container_fixed_h = parsed_h
 
     # Gather flow children and sort by 'order'
     flow_children = [
@@ -167,8 +171,15 @@ def _layout_flex_row(
         child_style = getattr(child_box.node, "style", {})
         basis = child_style.get("flex-basis", "auto").strip().lower()
 
-        if "px" in basis:
-            child_box.w = float(basis.replace("px", ""))
+        if basis != "auto":
+            parsed_basis = parse_css_length(
+                basis,
+                parent_value=cb_w,
+                default_auto=None,
+                root_font_size=root_font_size,
+            )
+            if parsed_basis is not None:
+                child_box.w = parsed_basis
         elif basis == "auto":
             style_w = child_style.get("width", "auto")
             if style_w == "auto":
@@ -401,22 +412,21 @@ def _layout_flex_column(
     justify_content = style.get("justify-content", "flex-start").strip().lower()
     align_items = style.get("align-items", "stretch").strip().lower()
 
-    # Pass 1: Measure
-    curr_y = content_y
+    # Pass 1: Measure each column item in isolation at y=0 so page-break gaps
+    # never inflate an item's intrinsic height.
     for c in flow_children:
-        _, current_page_name = layout_block_context(
+        layout_block_context(
             c,
-            content_x,
-            curr_y,
+            0.0,
+            0.0,
             cb_w,
             pos_cb=pos_cb,
             root_font_size=root_font_size,
             current_page_name=current_page_name,
             page_rules=page_rules,
         )
-        curr_y += _get_outer_height(c)
 
-    total_h = curr_y - content_y
+    total_h = sum(_get_outer_height(c) for c in flow_children)
     if container_fixed_h > total_h:
         rem_h = container_fixed_h - total_h
         # Apply grow (simplified)
@@ -431,21 +441,21 @@ def _layout_flex_column(
                     c.h += (grow / total_grow) * rem_h
             total_h = container_fixed_h
 
-        # Apply justify-content
-        shift_y = 0.0
+    # Apply justify-content vertical offset
+    start_y = content_y
+    if container_fixed_h > total_h:
         if justify_content == "flex-end":
-            shift_y = container_fixed_h - total_h
+            start_y += container_fixed_h - total_h
         elif justify_content == "center":
-            shift_y = (container_fixed_h - total_h) / 2
+            start_y += (container_fixed_h - total_h) / 2.0
 
-        if shift_y > 0:
-            from .inline import shift_box
+    # Pass 2: Place each item vertically with page-break checks and cross-axis alignment
+    from pypdfpatra.defaults import PAGE_HEIGHT
+    from pypdfpatra.engine.page import get_resolved_margins
 
-            for c in flow_children:
-                shift_box(c, 0, shift_y)
-
-    # Alignment
     from .inline import shift_box
+
+    curr_y = start_y
 
     for c in flow_children:
         c_style = getattr(c.node, "style", {})
@@ -453,48 +463,59 @@ def _layout_flex_column(
         if c_align == "auto":
             c_align = align_items
 
+        # Predictive page break: move the whole column item to the next page
+        # if it would cross the current page's bottom margin.
+        item_outer_h = _get_outer_height(c)
+        current_page_idx = int(curr_y / PAGE_HEIGHT)
+        _, mb, _, _ = get_resolved_margins(
+            page_rules, current_page_idx, current_page_name
+        )
+        page_boundary = (current_page_idx + 1) * PAGE_HEIGHT - mb
+
+        if curr_y + item_outer_h > page_boundary:
+            target_page_idx = current_page_idx + 1
+            next_mt, _, _, _ = get_resolved_margins(
+                page_rules, target_page_idx, current_page_name
+            )
+            curr_y = target_page_idx * PAGE_HEIGHT + next_mt
+
+        # For stretched items, expand content width to fill the container minus
+        # horizontal margins, borders, and padding.
         if c_align == "stretch":
-            ml = getattr(c, "margin_left", 0)
-            mr = getattr(c, "margin_right", 0)
-            bl = getattr(c, "border_left", 0)
-            br = getattr(c, "border_right", 0)
-            pl = getattr(c, "padding_left", 0)
-            pr = getattr(c, "padding_right", 0)
-            c.w = cb_w - (ml + mr + bl + br + pl + pr)
-            _, current_page_name = layout_block_context(
-                c,
-                content_x,
-                c.y,
-                cb_w,
-                pos_cb=pos_cb,
-                override_w=c.w,
-                override_h=c.h,
-                root_font_size=root_font_size,
-                current_page_name=current_page_name,
-                page_rules=page_rules,
+            horizontal_chrome = (
+                getattr(c, "margin_left", 0)
+                + getattr(c, "margin_right", 0)
+                + getattr(c, "border_left", 0)
+                + getattr(c, "border_right", 0)
+                + getattr(c, "padding_left", 0)
+                + getattr(c, "padding_right", 0)
             )
-        else:
-            # Re-layout to ensure height is correct (if not already stretched)
-            _, current_page_name = layout_block_context(
-                c,
-                content_x,
-                c.y,
-                cb_w,
-                pos_cb=pos_cb,
-                override_w=c.w,
-                override_h=c.h,
-                root_font_size=root_font_size,
-                current_page_name=current_page_name,
-                page_rules=page_rules,
-            )
+            c.w = cb_w - horizontal_chrome
 
-            dx = 0.0
-            if c_align == "flex-end":
-                dx = cb_w - _get_outer_width(c)
-            elif c_align == "center":
-                dx = (cb_w - _get_outer_width(c)) / 2.0
+        # Finalize layout at the resolved margin-box origin (content_x, curr_y).
+        _, current_page_name = layout_block_context(
+            c,
+            content_x,
+            curr_y,
+            cb_w,
+            pos_cb=pos_cb,
+            override_w=c.w,
+            override_h=c.h,
+            root_font_size=root_font_size,
+            current_page_name=current_page_name,
+            page_rules=page_rules,
+        )
 
+        # Apply horizontal cross-axis shift for non-stretched alignments.
+        if c_align == "flex-end":
+            dx = cb_w - _get_outer_width(c)
+            if dx > 0:
+                shift_box(c, dx, 0)
+        elif c_align == "center":
+            dx = (cb_w - _get_outer_width(c)) / 2.0
             if dx > 0:
                 shift_box(c, dx, 0)
 
-    return content_y + max(total_h, container_fixed_h), current_page_name
+        curr_y += _get_outer_height(c)
+
+    return max(curr_y, content_y + container_fixed_h), current_page_name
