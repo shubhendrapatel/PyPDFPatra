@@ -136,9 +136,10 @@ def _draw_page_decorations(
     if not page_rules:
         return
 
-    from pypdfpatra.defaults import PAGE_HEIGHT, PAGE_WIDTH
+    from pypdfpatra.engine.context import get_page_dimensions
     from pypdfpatra.engine.page import resolve_page_style
 
+    page_w, page_h = get_page_dimensions()
     page_name = "default"
     if page_names and page_idx in page_names:
         page_name = page_names[page_idx]
@@ -152,7 +153,7 @@ def _draw_page_decorations(
         rgb = parse_color(bg_color)
         if rgb:
             pdf.set_fill_color(*rgb)
-            pdf.rect(0, 0, PAGE_WIDTH, PAGE_HEIGHT, style="F")
+            pdf.rect(0, 0, page_w, page_h, style="F")
 
 
 def _draw_page_border(
@@ -165,10 +166,11 @@ def _draw_page_border(
     if not page_rules:
         return
 
-    from pypdfpatra.defaults import PAGE_HEIGHT, PAGE_WIDTH
+    from pypdfpatra.engine.context import get_page_dimensions
     from pypdfpatra.engine.page import get_resolved_margins, resolve_page_style
     from pypdfpatra.engine.styling.utils import parse_length
 
+    page_w, page_h = get_page_dimensions()
     page_name = "default"
     if page_names and page_idx in page_names:
         page_name = page_names[page_idx]
@@ -196,8 +198,8 @@ def _draw_page_border(
     ):
         border_box_x = ml
         border_box_y = mt
-        border_box_w = PAGE_WIDTH - ml - mr
-        border_box_h = PAGE_HEIGHT - mt - mb
+        border_box_w = page_w - ml - mr
+        border_box_h = page_h - mt - mb
 
         orig_suppress = getattr(pdf, "_suppress_page_jump", False)
         pdf._suppress_page_jump = True
@@ -210,7 +212,7 @@ def _draw_page_border(
             border_left_w,
             border_right_w,
             border_box_x,
-            page_idx * PAGE_HEIGHT + border_box_y,
+            page_idx * page_h + border_box_y,
             border_box_w,
             border_box_h,
             page_rules=None,
@@ -325,6 +327,13 @@ def _draw_borders(
     skip_clipping: bool = False,
 ) -> None:
     """Paints element borders with correct styles: solid, dashed, dotted, double."""
+    if (
+        border_top <= 0
+        and border_bottom <= 0
+        and border_left <= 0
+        and border_right <= 0
+    ):
+        return
     if style.get("visibility") == "hidden":
         return
     # Use butt caps (0 J) to ensure borders meet precisely at corners.
@@ -1171,7 +1180,9 @@ def draw_page_margin_boxes(
     page_names: dict[int, str] = None,
 ):
     """Draws margin boxes (@top-left, etc) on every page."""
-    from pypdfpatra.defaults import PAGE_HEIGHT, PAGE_WIDTH
+    from pypdfpatra.engine.context import get_page_dimensions
+
+    page_w, page_h = get_page_dimensions()
 
     if string_map is None:
         string_map = {}  # Maps page_idx -> {string_name: value}
@@ -1204,7 +1215,7 @@ def draw_page_margin_boxes(
 
         mt, mb, ml, mr = get_resolved_margins(page_rules, page_idx, page_name)
 
-        content_w = PAGE_WIDTH - ml - mr
+        content_w = page_w - ml - mr
 
         # Get resolved strings for this page (last value set on or before this page)
         curr_strings = {}
@@ -1270,13 +1281,13 @@ def draw_page_margin_boxes(
                 x, y, w, h = ml + 2 * content_w / 3, 0, content_w / 3, mt
                 align = mb_style.get("text-align", "right")
             elif mb_name == "bottom-left":
-                x, y, w, h = ml, PAGE_HEIGHT - mb, content_w / 3, mb
+                x, y, w, h = ml, page_h - mb, content_w / 3, mb
                 align = mb_style.get("text-align", "left")
             elif mb_name == "bottom-center":
-                x, y, w, h = ml + content_w / 3, PAGE_HEIGHT - mb, content_w / 3, mb
+                x, y, w, h = ml + content_w / 3, page_h - mb, content_w / 3, mb
                 align = mb_style.get("text-align", "center")
             elif mb_name == "bottom-right":
-                x, y, w, h = ml + 2 * content_w / 3, PAGE_HEIGHT - mb, content_w / 3, mb
+                x, y, w, h = ml + 2 * content_w / 3, page_h - mb, content_w / 3, mb
                 align = mb_style.get("text-align", "right")
             else:
                 continue

@@ -13,9 +13,21 @@ from pypdfpatra.defaults import (
     DEFAULT_MARGIN_LEFT,
     DEFAULT_MARGIN_RIGHT,
     DEFAULT_MARGIN_TOP,
+    PAGE_HEIGHT,
+    PAGE_WIDTH,
 )
 from pypdfpatra.engine.styling.shorthand import expand_shorthand_properties
 from pypdfpatra.engine.styling.utils import parse_length
+
+# Standard CSS Paged Media page sizes in points (portrait: width, height).
+NAMED_PAGE_SIZES: Dict[str, tuple[float, float]] = {
+    "a3": (841.89, 1190.55),
+    "a4": (595.0, 842.0),
+    "a5": (419.53, 595.28),
+    "b5": (498.9, 708.66),
+    "letter": (612.0, 792.0),
+    "legal": (612.0, 1008.0),
+}
 
 
 class PageRule:
@@ -139,6 +151,7 @@ def resolve_page_style(
 def get_resolved_margins(page_rules, page_index, page_name="default"):
     """
     Returns a tuple (mt, mb, ml, mr) of resolved margins for a given page.
+    Caches results per (page_index, page_name) on the active DocumentContext.
     """
     if not page_rules:
         return (
@@ -148,11 +161,72 @@ def get_resolved_margins(page_rules, page_index, page_name="default"):
             DEFAULT_MARGIN_RIGHT,
         )
 
+    from pypdfpatra.engine.context import get_current_context
+
+    ctx = get_current_context()
+    cache_key = (page_index, page_name)
+    if ctx is not None and ctx.page_rules is page_rules:
+        cached = ctx._margin_cache.get(cache_key)
+        if cached is not None:
+            return cached
+
     rule = resolve_page_style(page_rules, page_index, page_name)
 
-    return (
+    margins = (
         parse_length(rule.style.get("margin-top"), DEFAULT_MARGIN_TOP),
         parse_length(rule.style.get("margin-bottom"), DEFAULT_MARGIN_BOTTOM),
         parse_length(rule.style.get("margin-left"), DEFAULT_MARGIN_LEFT),
         parse_length(rule.style.get("margin-right"), DEFAULT_MARGIN_RIGHT),
     )
+
+    if ctx is not None and ctx.page_rules is page_rules:
+        ctx._margin_cache[cache_key] = margins
+
+    return margins
+
+
+def get_resolved_page_size(
+    page_rules: List[PageRule] | None,
+    page_index: int = 0,
+    page_name: str = "default",
+) -> tuple[float, float]:
+    """Return resolved (width, height) in points for a page's ``@page { size: ... }``.
+
+    Supports named sizes (``A4``, ``letter``, ``legal``, ``A3``, ``A5``, ``B5``),
+    orientation keywords (``portrait``, ``landscape``), and explicit lengths
+    (e.g. ``210mm 297mm``, ``8.5in 11in``, or a single square length).
+    """
+    if not page_rules:
+        return PAGE_WIDTH, PAGE_HEIGHT
+
+    rule = resolve_page_style(page_rules, page_index, page_name)
+    size_val = rule.style.get("size", "").strip().lower()
+    if not size_val or size_val == "auto":
+        return PAGE_WIDTH, PAGE_HEIGHT
+
+    tokens = size_val.split()
+    width, height = PAGE_WIDTH, PAGE_HEIGHT
+    orientation = None
+    lengths: List[float] = []
+
+    for tok in tokens:
+        if tok in ("portrait", "landscape"):
+            orientation = tok
+        elif tok in NAMED_PAGE_SIZES:
+            width, height = NAMED_PAGE_SIZES[tok]
+        else:
+            parsed = parse_length(tok, -1.0)
+            if parsed > 0:
+                lengths.append(parsed)
+
+    if len(lengths) == 1:
+        width = height = lengths[0]
+    elif len(lengths) >= 2:
+        width, height = lengths[0], lengths[1]
+
+    if orientation == "landscape" and width < height:
+        width, height = height, width
+    elif orientation == "portrait" and width > height:
+        width, height = height, width
+
+    return width, height

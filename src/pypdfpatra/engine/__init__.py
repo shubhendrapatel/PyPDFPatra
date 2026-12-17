@@ -6,6 +6,7 @@ This module exposes the high-performance C-extension classes
 and sub-packages for styling and layout.
 """
 
+from .context import DocumentContext, get_current_context, get_page_dimensions
 from .layout import (
     generate_box_tree,
     layout_block_context,
@@ -45,6 +46,9 @@ __all__ = [
     "TableRowBox",
     "TableRowGroupBox",
     "TableCellBox",
+    "DocumentContext",
+    "get_current_context",
+    "get_page_dimensions",
     "resolve_styles",
     "apply_styles",
     "parse_stylesheets",

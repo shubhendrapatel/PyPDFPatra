@@ -1,3 +1,5 @@
+import threading
+
 import fpdf
 
 from pypdfpatra.defaults import (
@@ -7,6 +9,10 @@ from pypdfpatra.defaults import (
     DEFAULT_MONOSPACE_FONT,
     UNIT_FACTORS,
 )
+from pypdfpatra.engine.context import get_current_context
+from pypdfpatra.engine.styling.utils import parse_font_size
+
+_thread_local = threading.local()
 
 
 def parse_font(
@@ -33,29 +39,12 @@ def parse_font(
     if family == "monospace":
         family = DEFAULT_MONOSPACE_FONT
 
-    size_str = style.get("font-size", "1em").strip().lower()
-    size = base_size
-
-    # Handle numeric units
-    if size_str.endswith("rem"):
-        try:
-            size = DEFAULT_FONT_SIZE * float(size_str[:-3])
-        except ValueError:
-            pass
-    elif size_str.endswith("em"):
-        try:
-            size = base_size * float(size_str[:-2])
-        except ValueError:
-            pass
-    else:
-        # Check absolute units
-        for unit, factor in UNIT_FACTORS.items():
-            if factor is not None and size_str.endswith(unit):
-                try:
-                    size = float(size_str[: -len(unit)]) * factor
-                    break
-                except ValueError:
-                    pass
+    size_str = style.get("font-size", "1em")
+    size = parse_font_size(
+        size_str,
+        base_size=base_size,
+        root_font_size=DEFAULT_FONT_SIZE,
+    )
 
     # Basic style flags for FPDF
     fpdf_style = ""
@@ -70,25 +59,31 @@ def parse_font(
 class FontMetrics:
     """
     Measures text width accurately for the Inline Formatting Context (IFC).
-    Uses a singleton FPDF instance to ensure we get exactly the right
-    metrics that the rendering backend will use.
+
+    Each ``DocumentContext`` owns an isolated ``FontMetrics`` instance so
+    concurrent PDF renders never race or leak registered fonts across
+    documents. Direct callers outside a ``DocumentContext`` fall back to a
+    thread-local instance.
     """
 
-    _instance = None
-    _pdf = None
+    def __init__(self) -> None:
+        self._pdf = fpdf.FPDF(unit="pt")
+        self._pdf.add_page()
+        self._registered_fonts_data: dict[str, dict[str, str]] = {}
+        # Cache for get_text_width: (text, family, size, style) -> width
+        self._width_cache: dict[tuple[str, str, float, str], float] = {}
 
     @classmethod
     def get_instance(cls) -> "FontMetrics":
-        if cls._instance is None:
-            cls._instance = cls()
-            cls._pdf = fpdf.FPDF(unit="pt")
-            cls._pdf.add_page()
-            cls._registered_fonts_data = {}  # Store for rendering phase
+        ctx = get_current_context()
+        if ctx is not None:
+            return ctx.font_metrics
 
-            # Cache for get_text_width: (text, family, size, style) -> width
-            cls._width_cache = {}
-
-        return cls._instance
+        instance = getattr(_thread_local, "font_metrics", None)
+        if instance is None:
+            instance = cls()
+            _thread_local.font_metrics = instance
+        return instance
 
     def register_font(self, family: str, style: str, path: str):
         """Registers a custom TTF font for measurement and later rendering."""

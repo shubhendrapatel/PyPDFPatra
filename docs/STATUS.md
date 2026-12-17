@@ -128,6 +128,7 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 | `src/pypdfpatra/logger.py` | Library logger using `NullHandler` (host app controls logging) |
 | `src/pypdfpatra/engine/__init__.py` | Exports the engine's public surface (`resolve_styles`, `generate_box_tree`, etc.) |
 | `src/pypdfpatra/engine/constants.py` | Integer `BOX_TYPE_*` dispatch flags for Cython `Box` subclasses |
+| `src/pypdfpatra/engine/context.py` | Per-render `DocumentContext` (`contextvars`) for thread-safe `FontMetrics` and page dimensions |
 | `src/pypdfpatra/engine/tree.pxd` | Cython header — `Node` and `Box` hierarchy declarations |
 | `src/pypdfpatra/engine/tree.pyx` | Cython `Node` and `Box` subclasses (`BlockBox`, `InlineBox`, `TextBox`, etc.) |
 | `src/pypdfpatra/engine/font_metrics.py` | Font registration, per-PDF font state tracking, and bounded text width cache |
@@ -138,6 +139,7 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 | `src/pypdfpatra/engine/styling/resolve.py` | **CSSOM** — UA defaults, CSS inheritance, shorthand fast-path, final style resolution |
 | `src/pypdfpatra/engine/styling/shorthand.py` | Expand `margin`, `padding`, `border`, `font`, `flex`, `background` shorthands |
 | `src/pypdfpatra/engine/styling/user_agent.py` | Default W3C browser styles for HTML elements |
+| `src/pypdfpatra/engine/styling/utils.py` | Canonical CSS length (`parse_css_length`, `parse_length`) and `parse_font_size` utilities |
 | `src/pypdfpatra/engine/styling/transform_parser.py` | Parses CSS `transform` property values into structured format |
 | `src/pypdfpatra/engine/styling/transform_matrix.py` | Converts transform functions to PDF affine matrices and composes them |
 | `src/pypdfpatra/engine/layout/box_generator.py` | **Render Tree** — converts DOM `Node` tree → W3C `Box` subclasses via `display` |

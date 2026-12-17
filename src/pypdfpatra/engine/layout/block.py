@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import math
 
-from pypdfpatra.defaults import DEFAULT_MARGIN_TOP, PAGE_HEIGHT, UNIT_FACTORS
+from pypdfpatra.defaults import DEFAULT_MARGIN_TOP, PAGE_HEIGHT
 from pypdfpatra.engine.layout.inline import shift_box
+from pypdfpatra.engine.styling.utils import parse_css_length, parse_font_size
 from pypdfpatra.engine.tree import (
     AnonymousBlockBox,
     BlockBox,
@@ -105,28 +106,14 @@ def _parse_length(
     font_size: float = 12.0,
     root_font_size: float = 12.0,
 ) -> float | None:
-    """Parse a CSS length string (e.g. '10px', '50%', '10pt') to a float (points)."""
-    if not value:
-        return default_auto
-    value = value.strip().lower()
-    if value == "auto":
-        return default_auto
-    if value.endswith("%"):
-        return float(value[:-1]) / 100.0 * parent_value
-
-    if value.endswith("rem"):
-        return float(value[:-3]) * root_font_size
-    if value.endswith("em"):
-        return float(value[:-2]) * font_size
-
-    for unit, factor in UNIT_FACTORS.items():
-        if factor is not None and value.endswith(unit):
-            return float(value[: -len(unit)]) * factor
-
-    try:
-        return float(value)
-    except ValueError:
-        return 0.0
+    """Delegate to canonical CSS length parser in styling.utils."""
+    return parse_css_length(
+        value,
+        parent_value=parent_value,
+        default_auto=default_auto,
+        font_size=font_size,
+        root_font_size=root_font_size,
+    )
 
 
 def _resolve_box_geometry(
@@ -140,23 +127,16 @@ def _resolve_box_geometry(
     # W3C: For fixed-position elements, ALL percentage-based lengths resolve
     # against the viewport (full page dimensions), not the parent's cb_w.
     if box.position == "fixed":
-        from pypdfpatra.defaults import PAGE_WIDTH
+        from pypdfpatra.engine.context import get_page_dimensions
 
-        aw = PAGE_WIDTH
+        aw, _ = get_page_dimensions()
 
-    # Resolve font-size for 'em' units
-    fs_str = style.get("font-size", "12pt").strip().lower()
-    font_size = 12.0
-    if fs_str.endswith("pt"):
-        try:
-            font_size = float(fs_str[:-2])
-        except ValueError:
-            pass
-    elif fs_str.endswith("px"):
-        try:
-            font_size = float(fs_str[:-2])
-        except ValueError:
-            pass
+    # Resolve font-size for 'em' units using the canonical parser
+    font_size = parse_font_size(
+        style.get("font-size", "12pt"),
+        base_size=12.0,
+        root_font_size=root_font_size,
+    )
 
     # Parse spacing.
     margin_top = _parse_length(
