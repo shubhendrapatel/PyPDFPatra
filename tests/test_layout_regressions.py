@@ -1,0 +1,183 @@
+"""
+Regression tests locking in critical layout, pagination, flex, and paged-media
+invariants so future refactors cannot silently reintroduce past bugs.
+"""
+
+import re
+
+import pytest
+
+from pypdfpatra import HTML
+from pypdfpatra.api import build_tree
+from pypdfpatra.defaults import PAGE_HEIGHT, PAGE_WIDTH
+from pypdfpatra.engine import (
+    apply_styles,
+    generate_box_tree,
+    layout_block_context,
+    parse_stylesheets,
+    resolve_styles,
+)
+from pypdfpatra.engine.page import get_resolved_margins
+
+
+def _layout_html(html: str):
+    """Run parse -> style -> box -> layout using resolved page-0 @page margins."""
+    root_node = build_tree(html)
+    css_data = parse_stylesheets(root_node, "")
+    qualified_rules = css_data["qualified_rules"]
+    page_rules = css_data["page_rules"]
+
+    apply_styles(root_node, qualified_rules)
+    resolve_styles(root_node)
+
+    root_box = generate_box_tree(root_node, "")
+    mt, _mb, ml, mr = get_resolved_margins(page_rules, 0, "default")
+    page_map = {0: "default"}
+
+    layout_block_context(
+        root_box,
+        ml,
+        mt,
+        PAGE_WIDTH - ml - mr,
+        page_map=page_map,
+        page_rules=page_rules,
+        is_root=True,
+    )
+    return root_box
+
+
+def test_root_layout_respects_at_page_margins():
+    html = """
+    <html>
+      <head><style>@page { margin: 60pt; }</style></head>
+      <body style="margin: 0; padding: 0;">
+        <div id="content">Hello Paged Media</div>
+      </body>
+    </html>
+    """
+    root_box = _layout_html(html)
+    body_box = root_box.children[0]
+
+    assert body_box.x == pytest.approx(60.0)
+    assert body_box.y == pytest.approx(60.0)
+    assert body_box.w == pytest.approx(PAGE_WIDTH - 120.0)
+
+
+def test_nested_container_preserves_horizontal_inset_across_page_break():
+    spacer_h = PAGE_HEIGHT - 125.0
+    html = f"""
+    <html>
+      <head><style>@page {{ margin: 60pt; }}</style></head>
+      <body style="margin: 0; padding: 0;">
+        <div style="padding-left: 10pt;">
+          <div style="padding-left: 15pt;">
+            <div style="height: {spacer_h}pt;">Spacer on page 1</div>
+            <p id="after-break">Paragraph pushed onto page 2</p>
+          </div>
+        </div>
+      </body>
+    </html>
+    """
+    root_box = _layout_html(html)
+    outer = root_box.children[0].children[0]
+    inner = outer.children[0]
+    p_box = inner.children[1]
+
+    # Paragraph must land on page 2 AND keep 60 + 10 + 15 = 85pt left inset
+    assert p_box.y >= PAGE_HEIGHT
+    assert p_box.x == pytest.approx(85.0)
+
+
+def test_flex_row_align_items_center_and_flex_end_stay_inside_container():
+    html = """
+    <html>
+      <body style="margin: 0; padding: 0;">
+        <div style="display: flex; align-items: center; height: 100px;">
+          <div style="width: 50px; height: 50px;"></div>
+        </div>
+        <div style="display: flex; align-items: flex-end; height: 100px;">
+          <div style="width: 50px; height: 50px;"></div>
+          <div style="width: 50px; height: 30px;"></div>
+        </div>
+      </body>
+    </html>
+    """
+    root_box = _layout_html(html)
+    body_box = root_box.children[0]
+    center_row, end_row = body_box.children[0], body_box.children[1]
+
+    # 100px at 96 DPI = 75pt; 50px = 37.5pt; 30px = 22.5pt
+    assert center_row.h == pytest.approx(75.0)
+    center_item = center_row.children[0]
+    assert center_item.y == pytest.approx(center_row.y + (75.0 - 37.5) / 2.0)
+
+    assert end_row.h == pytest.approx(75.0)
+    end_item_1, end_item_2 = end_row.children[0], end_row.children[1]
+    assert end_item_1.y + end_item_1.h == pytest.approx(end_row.y + end_row.h)
+    assert end_item_2.y + end_item_2.h == pytest.approx(end_row.y + end_row.h)
+
+
+def test_flex_column_across_page_break_does_not_overlap_or_inflate():
+    spacer_h = PAGE_HEIGHT - 120.0
+    html = f"""
+    <html>
+      <head><style>@page {{ margin: 50pt; }}</style></head>
+      <body style="margin: 0; padding: 0;">
+        <div style="height: {spacer_h}pt;">Spacer</div>
+        <div style="display: flex; flex-direction: column;">
+          <div style="padding: 5pt;">Col 1</div>
+          <div style="padding: 5pt;">Col 2</div>
+          <div style="padding: 5pt;">Col 3</div>
+        </div>
+      </body>
+    </html>
+    """
+    root_box = _layout_html(html)
+    flex_col = root_box.children[0].children[1]
+    c1, c2, c3 = flex_col.children
+
+    # No item should inflate across a page break or overlap the next sibling
+    assert c1.h < 60.0
+    assert c2.h < 60.0
+    assert c3.h < 60.0
+    assert c2.y >= c1.y + c1.h
+    assert c3.y >= c2.y + c2.h
+
+
+def test_multipage_table_and_paged_media_end_to_end():
+    rows = "".join(
+        f"<tr><td>Row {i}</td><td>Value {i * 10}</td></tr>" for i in range(60)
+    )
+    html = f"""
+    <html>
+      <head>
+        <style>
+          @page {{
+            size: A4;
+            margin: 50pt;
+            border: 1pt solid #333;
+            @top-center {{ content: "Regression Report"; font-size: 9pt; }}
+            @bottom-right {{ content: "Page " counter(page) " of " counter(pages); }}
+          }}
+          .fixed-bar {{ position: fixed; top: 5pt; left: 50pt; height: 20pt; }}
+          table {{ width: 100%; }}
+          th, td {{ border: 1px solid #999; padding: 4pt; }}
+        </style>
+      </head>
+      <body>
+        <div class="fixed-bar">Header</div>
+        <div style="transform: translate(10px, 5px);">Translated Intro</div>
+        <table>
+          <thead><tr><th>Item</th><th>Value</th></tr></thead>
+          <tbody>{rows}</tbody>
+        </table>
+      </body>
+    </html>
+    """
+    pdf_bytes = HTML(string=html).write_pdf()
+    assert pdf_bytes is not None
+    assert pdf_bytes.startswith(b"%PDF-")
+    assert b"%%EOF" in pdf_bytes
+
+    pages = len(re.findall(rb"/Type\s*/Page\b", pdf_bytes))
+    assert pages >= 2
