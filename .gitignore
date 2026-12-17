@@ -4,6 +4,7 @@ __pycache__/
 *$py.class
 *.so
 *.pyd
+*.pyd.old
 *.c
 *.cpp
 
@@ -29,9 +30,26 @@ var/
 
 # --- Virtual Environment ---
 .venv/
+.venv-linux/
 venv/
 ENV/
 env/
+
+# --- Local Debug / Scratch / Logs ---
+*.log
+scratch/
+debug/
+debug_*.py
+debug_*.pdf
+debug_*.txt
+reproduce_*.py
+reproduce_*.pdf
+test_*.pdf
+verify_*.py
+verify_*.pdf
+timeline*.txt
+htmlcov/
+.coverage
 
 # --- IDEs & Editors ---
 .vscode/

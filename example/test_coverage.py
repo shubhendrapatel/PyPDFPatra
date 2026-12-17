@@ -1,3 +1,4 @@
+import logging
 import os
 import time
 import tracemalloc
@@ -6,6 +7,9 @@ from pypdfpatra import HTML
 from pypdfpatra.logger import logger
 
 if __name__ == "__main__":
+    logging.basicConfig(
+        level=logging.INFO, format="%(name)s - %(levelname)s - %(message)s"
+    )
     # Start tracing memory and time
     tracemalloc.start()
     start_time = time.perf_counter()

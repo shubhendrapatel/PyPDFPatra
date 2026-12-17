@@ -119,26 +119,32 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 
 | File | Purpose |
 |---|---|
-| `src/pypdfpatra/api.py` | HTML → DOM `Node` tree (inline `style=` parsing, void elements) |
-| `src/pypdfpatra/matcher.py` | Apply CSS selector rules to DOM nodes |
-| `src/pypdfpatra/main.py` | Public `HTML(string=).write_pdf()` API, W3C pipeline orchestration |
-| `src/pypdfpatra/render.py` | Walk Box Tree → `fpdf2` PDF drawing commands |
-| `engine/tree.pxd` | Cython header — `Node` and `Box` hierarchy declarations |
-| `engine/tree.pyx` | Cython `Node` and `Box` subclasses (`BlockBox`, `InlineBox`, `TextBox`) |
-| `engine/style.py` | **CSSOM** — UA defaults, CSS inheritance, final style resolution |
-| `engine/box_generator.py` | **Render Tree** — converts DOM `Node` tree → W3C `Box` subclasses via `display`. |
-| `engine/layout_block.py` | **Block Formatting Context (BFC)** — vertical stacking, W3C width/height math, margin collapsing |
-| `engine/layout_inline.py` | **Inline Formatting Context (IFC)** — horizontal text flow, line box generation, line-breaking. |
-| `engine/__init__.py` | Exports the engine's public surface (`resolve_styles`, `generate_box_tree`, etc). |
-| `engine/shorthand.py` | Expand `margin`, `padding`, `border`, `font` shorthands to longhands |
-| `engine/css_parser.py` | Parse `<style>` blocks and external `.css` files via `tinycss2` |
-| `engine/layout_table.py` | **Table Formatting Context** — dynamic column widths, cell alignment, border-spacing |
-| `engine/image.py` | Fetch and place `<img>` elements on the PDF canvas |
+| `src/pypdfpatra/html.py` | Public `HTML(string=/filename=).write_pdf(target=)` API (file path, `PathLike`, `BytesIO`, or `bytes` when `target=None`), W3C pipeline orchestration |
+| `src/pypdfpatra/api.py` | HTML → DOM `Node` tree (void elements, HTML5 optional-closing & matched end-tag stack recovery) |
+| `src/pypdfpatra/exceptions.py` | Custom `PyPDFPatraError` exception hierarchy (`InvalidInputError`, `HTMLParseError`, `CSSParseError`, `FontLoadError`, `LayoutError`, `RenderError`) |
+| `src/pypdfpatra/render.py` | Walk Box Tree → `fpdf2` PDF drawing commands, page borders & margin boxes |
 | `src/pypdfpatra/defaults.py` | **Global Config** — A4 dimensions, standard margins, and content area constants |
-| `src/pypdfpatra/logger.py` | Centralized logging for the library |
-| `engine/styling/transform_parser.py` | Parses CSS `transform` property values into structured format |
-| `engine/styling/transform_matrix.py` | Converts transform functions to PDF affine matrices and composes them |
-| `engine/page.py` | Page size, `@page` CSS rules, page-break handling |
+| `src/pypdfpatra/colors.py` | Named colors registry and cached CSS color parsing |
+| `src/pypdfpatra/logger.py` | Library logger using `NullHandler` (host app controls logging) |
+| `src/pypdfpatra/engine/__init__.py` | Exports the engine's public surface (`resolve_styles`, `generate_box_tree`, etc.) |
+| `src/pypdfpatra/engine/constants.py` | Integer `BOX_TYPE_*` dispatch flags for Cython `Box` subclasses |
+| `src/pypdfpatra/engine/tree.pxd` | Cython header — `Node` and `Box` hierarchy declarations |
+| `src/pypdfpatra/engine/tree.pyx` | Cython `Node` and `Box` subclasses (`BlockBox`, `InlineBox`, `TextBox`, etc.) |
+| `src/pypdfpatra/engine/font_metrics.py` | Font registration, per-PDF font state tracking, and bounded text width cache |
+| `src/pypdfpatra/engine/image.py` | Fetch and measure `<img>` elements on the PDF canvas |
+| `src/pypdfpatra/engine/page.py` | Page size, `@page` CSS rules, margin resolution, and page-break handling |
+| `src/pypdfpatra/engine/styling/css_parser.py` | Parse `<style>` blocks and external `.css` files via `tinycss2` |
+| `src/pypdfpatra/engine/styling/matcher.py` | Indexed CSS selector matching (`PreprocessedRule`), specificity, and `!important` |
+| `src/pypdfpatra/engine/styling/resolve.py` | **CSSOM** — UA defaults, CSS inheritance, shorthand fast-path, final style resolution |
+| `src/pypdfpatra/engine/styling/shorthand.py` | Expand `margin`, `padding`, `border`, `font`, `flex`, `background` shorthands |
+| `src/pypdfpatra/engine/styling/user_agent.py` | Default W3C browser styles for HTML elements |
+| `src/pypdfpatra/engine/styling/transform_parser.py` | Parses CSS `transform` property values into structured format |
+| `src/pypdfpatra/engine/styling/transform_matrix.py` | Converts transform functions to PDF affine matrices and composes them |
+| `src/pypdfpatra/engine/layout/box_generator.py` | **Render Tree** — converts DOM `Node` tree → W3C `Box` subclasses via `display` |
+| `src/pypdfpatra/engine/layout/block.py` | **Block Formatting Context (BFC)** — vertical stacking, W3C width/height math, margin collapsing |
+| `src/pypdfpatra/engine/layout/inline.py` | **Inline Formatting Context (IFC)** — horizontal text flow, line boxes, cached hyphenation |
+| `src/pypdfpatra/engine/layout/table.py` | **Table Formatting Context (TFC)** — dynamic column widths, cell alignment, repeating `<thead>` |
+| `src/pypdfpatra/engine/layout/flex.py` | **Flex Formatting Context** — row/column flow, `justify-content`, `align-items` |
 
 ### ⬜ Still Needs to be Created
 
