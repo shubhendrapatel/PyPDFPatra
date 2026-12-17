@@ -122,7 +122,13 @@ Legend: ✅ Done · 🔄 In Progress · ⬜ Not Started
 | `src/pypdfpatra/html.py` | Public `HTML(string=/filename=).write_pdf(target=)` API (file path, `PathLike`, `BytesIO`, or `bytes` when `target=None`), W3C pipeline orchestration |
 | `src/pypdfpatra/api.py` | HTML → DOM `Node` tree (void elements, HTML5 optional-closing & matched end-tag stack recovery) |
 | `src/pypdfpatra/exceptions.py` | Custom `PyPDFPatraError` exception hierarchy (`InvalidInputError`, `HTMLParseError`, `CSSParseError`, `FontLoadError`, `LayoutError`, `RenderError`) |
-| `src/pypdfpatra/render.py` | Walk Box Tree → `fpdf2` PDF drawing commands, page borders & margin boxes |
+| `src/pypdfpatra/render.py` | Rendering orchestrator (`draw_boxes`) and backwards-compatible facade |
+| `src/pypdfpatra/rendering/backend.py` | FPDF2 page switching (`ensure_page`), state invalidation, and margin lookup |
+| `src/pypdfpatra/rendering/backgrounds.py` | Block and inline background painters |
+| `src/pypdfpatra/rendering/borders.py` | CSS border painter (solid, dashed, dotted, double, 3D styles) |
+| `src/pypdfpatra/rendering/text.py` | Inline text, vector markers, letter-spacing, small-caps, and text-decoration painter |
+| `src/pypdfpatra/rendering/images.py` | Image and alt-text fallback painter |
+| `src/pypdfpatra/rendering/page_chrome.py` | `@page` backgrounds/borders, margin boxes, anchors, and fixed-box collection |
 | `src/pypdfpatra/defaults.py` | **Global Config** — A4 dimensions, standard margins, and content area constants |
 | `src/pypdfpatra/colors.py` | Named colors registry and cached CSS color parsing |
 | `src/pypdfpatra/logger.py` | Library logger using `NullHandler` (host app controls logging) |

@@ -27,6 +27,7 @@ from pypdfpatra.render import (
     _ensure_page,
     draw_boxes,
     draw_page_margin_boxes,
+    invalidate_fpdf_state,
     register_anchors,
 )
 
@@ -167,15 +168,7 @@ class HTML:
                     pdf._suppress_page_jump = True
                     for page_idx in range(total_pages):
                         pdf.page = page_idx + 1
-                        # FPDF caches state per page-insertion but often misses manual
-                        # page switching. Invalidate trackers to force re-emission.
-                        pdf.font_family = None
-                        if hasattr(pdf, "_patra_font_state"):
-                            pdf._patra_font_state["family"] = None
-                        pdf.draw_color = None
-                        pdf.fill_color = None
-                        pdf.text_color = None
-                        pdf.line_width = -1.0
+                        invalidate_fpdf_state(pdf)
 
                         draw_boxes(
                             pdf,
