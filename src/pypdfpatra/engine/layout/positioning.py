@@ -123,9 +123,17 @@ def layout_positioned_children(
                 page_tracker=page_tracker,
             )
         elif child_box.__class__.__name__ == "ImageBox":
+            from pypdfpatra.engine.layout.block import _resolve_image_box_size
+
+            _resolve_image_box_size(
+                child_box,
+                ref_w,
+                child_style,
+                root_font_size=root_font_size,
+                clamp_to_container=False,
+            )
             child_box.x = init_x
             child_box.y = init_y
-            child_box.h = child_box.image_h * (child_box.w / child_box.image_w)
         else:
             layout_block_context(
                 child_box,

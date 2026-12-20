@@ -296,15 +296,143 @@ def _resolve_box_geometry(
     return box_sizing, css_width, margin_top, margin_bottom
 
 
+def _resolve_image_box_size(
+    image_box: ImageBox,
+    containing_w: float,
+    style: dict,
+    root_font_size: float = 12.0,
+    clamp_to_container: bool = True,
+) -> None:
+    """Resolve content width, height, and auto horizontal margins for an ImageBox.
+
+    Applies CSS ``width``, ``height``, ``max-width``, HTML dimension attributes,
+    intrinsic aspect-ratio scaling, and ``margin: auto`` horizontal centering.
+    """
+    font_size = parse_font_size(
+        style.get("font-size", "12pt"),
+        base_size=12.0,
+        root_font_size=root_font_size,
+    )
+    css_width = _parse_length(
+        style.get("width", "auto"),
+        containing_w,
+        default_auto=None,
+        font_size=font_size,
+        root_font_size=root_font_size,
+    )
+    css_height = _parse_length(
+        style.get("height", "auto"),
+        containing_w,
+        default_auto=None,
+        font_size=font_size,
+        root_font_size=root_font_size,
+    )
+
+    has_explicit_css_width = css_width is not None
+    has_explicit_css_height = css_height is not None
+
+    # Fallback to HTML width/height attributes when CSS dimensions are auto
+    node_props = getattr(image_box.node, "props", {}) if image_box.node else {}
+    if css_width is None and node_props.get("width"):
+        try:
+            css_width = float(str(node_props["width"]).replace("px", "").strip())
+        except ValueError:
+            pass
+    if css_height is None and node_props.get("height"):
+        try:
+            css_height = float(str(node_props["height"]).replace("px", "").strip())
+        except ValueError:
+            pass
+
+    img_w = image_box.image_w
+    img_h = image_box.image_h
+
+    if css_width is not None and css_height is not None:
+        w, h = css_width, css_height
+    elif css_width is not None:
+        w = css_width
+        h = (img_h * (w / img_w)) if img_w > 0 else w
+    elif css_height is not None:
+        h = css_height
+        w = (img_w * (h / img_h)) if img_h > 0 else h
+    else:
+        w = img_w
+        h = img_h
+
+    # Respect CSS max-width while preserving aspect ratio when CSS height is auto
+    max_w_str = style.get("max-width", "none").strip().lower()
+    if max_w_str not in ("none", "auto", ""):
+        max_w = _parse_length(
+            max_w_str,
+            containing_w,
+            default_auto=None,
+            font_size=font_size,
+            root_font_size=root_font_size,
+        )
+        if max_w is not None and max_w >= 0.0 and w > max_w:
+            if not has_explicit_css_height and w > 0:
+                h *= max_w / w
+            w = max_w
+
+    # Prevent auto-sized flow images from overflowing their containing block
+    if (
+        clamp_to_container
+        and not has_explicit_css_width
+        and containing_w > 0
+        and w > containing_w
+    ):
+        if not has_explicit_css_height and w > 0:
+            h *= containing_w / w
+        w = containing_w
+
+    image_box.w = max(0.0, w)
+    image_box.h = max(0.0, h)
+
+    # Re-apply W3C auto horizontal margins based on resolved replaced width
+    margin_left_str = style.get("margin-left", "0px").strip().lower()
+    margin_right_str = style.get("margin-right", "0px").strip().lower()
+    if margin_left_str == "auto" or margin_right_str == "auto":
+        remaining_w = containing_w - (
+            image_box.w
+            + image_box.padding_left
+            + image_box.padding_right
+            + image_box.border_left
+            + image_box.border_right
+        )
+        if remaining_w > 0:
+            if margin_left_str == "auto" and margin_right_str == "auto":
+                image_box.margin_left = remaining_w / 2.0
+                image_box.margin_right = remaining_w / 2.0
+            elif margin_left_str == "auto":
+                image_box.margin_left = max(0.0, remaining_w - image_box.margin_right)
+            elif margin_right_str == "auto":
+                image_box.margin_right = max(0.0, remaining_w - image_box.margin_left)
+
+
 def _wrap_inline_children(box: Box) -> None:
     """Pass 1: Wrap contiguous inline/text boxes into W3C anonymous block boxes"""
     new_children = []
     current_anonymous_block = None
 
     for child_box in box.children:
-        if isinstance(
-            child_box, (InlineBox, TextBox, InlineBlockBox)
-        ) or child_box.__class__.__name__ in ("ImageBox", "LineBox"):
+        # Block-level or out-of-flow ImageBoxes participate directly in BFC /
+        # positioned layout rather than being wrapped in an inline run.
+        is_inline_image = (
+            child_box.__class__.__name__ == "ImageBox"
+            and child_box.position not in ("absolute", "fixed")
+            and (
+                getattr(child_box.node, "style", {})
+                .get("display", "inline")
+                .strip()
+                .lower()
+                != "block"
+            )
+        )
+        if (
+            isinstance(child_box, (InlineBox, TextBox, InlineBlockBox))
+            or is_inline_image
+            or child_box.__class__.__name__ == "LineBox"
+        ):
             if current_anonymous_block is None:
                 current_anonymous_block = AnonymousBlockBox(node=None)
                 current_anonymous_block.margin_top = (
@@ -525,13 +653,22 @@ def _layout_block_children(
                 _, predicted_w, _, _ = _resolve_box_geometry(
                     child_box, current_cb_w, child_style, root_font_size=root_font_size
                 )
-                css_h = _parse_length(
-                    child_style.get("height", "auto"),
-                    current_cb_w,
-                    default_auto=None,
-                    root_font_size=root_font_size,
-                )
-                predicted_h = css_h if css_h is not None else 0.0
+                if child_box.__class__.__name__ == "ImageBox":
+                    _resolve_image_box_size(
+                        child_box,
+                        current_cb_w,
+                        child_style,
+                        root_font_size=root_font_size,
+                    )
+                    predicted_h = child_box.h
+                else:
+                    css_h = _parse_length(
+                        child_style.get("height", "auto"),
+                        current_cb_w,
+                        default_auto=None,
+                        root_font_size=root_font_size,
+                    )
+                    predicted_h = css_h if css_h is not None else 0.0
                 total_h = (
                     predicted_h
                     + child_box.padding_top
@@ -602,6 +739,12 @@ def _layout_block_children(
                 _resolve_box_geometry(
                     child_box, current_cb_w, child_style, root_font_size=root_font_size
                 )
+                _resolve_image_box_size(
+                    child_box,
+                    current_cb_w,
+                    child_style,
+                    root_font_size=root_font_size,
+                )
                 child_box.x = (
                     current_content_x
                     + child_box.margin_left
@@ -614,7 +757,6 @@ def _layout_block_children(
                     + child_box.border_top
                     + child_box.padding_top
                 )
-                child_box.h = child_box.image_h * (child_box.w / child_box.image_w)
             else:
                 # If it's a float, pre-calculate its width to determine target x
                 target_x = current_content_x

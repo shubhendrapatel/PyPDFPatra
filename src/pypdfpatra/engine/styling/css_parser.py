@@ -56,9 +56,28 @@ def _find_css_sources(node: Node, css_sources: List[str], base_url: str) -> None
             _find_css_sources(child, css_sources, base_url)
 
 
-def _register_font_face(rule: tinycss2.ast.AtRule, base_url: str):
-    """Extracts @font-face properties and registers the TTF to FontMetrics."""
-    declarations = tinycss2.parse_declaration_list(
+def _extract_src_url(tokens: list) -> str | None:
+    """Extracts the first URL value from a CSS ``src`` token list.
+
+    Per W3C CSS Syntax Level 3, unquoted ``url(foo.otf)`` produces a
+    ``URLToken`` (``type == "url"``), whereas quoted ``url("foo.ttf")``
+    produces a ``FunctionBlock`` (``type == "function"``, ``lower_name == "url"``)
+    containing a ``StringToken`` argument.
+    """
+    for token in tokens:
+        token_type = getattr(token, "type", "")
+        if token_type == "url":
+            return token.value
+        if token_type == "function" and getattr(token, "lower_name", "") == "url":
+            for arg in getattr(token, "arguments", []):
+                if getattr(arg, "type", "") in ("string", "ident"):
+                    return arg.value
+    return None
+
+
+def _register_font_face(rule: tinycss2.ast.AtRule, base_url: str) -> None:
+    """Extracts @font-face properties and registers the font to FontMetrics."""
+    declarations = tinycss2.parse_blocks_contents(
         rule.content, skip_whitespace=True, skip_comments=True
     )
     font_family = None
@@ -86,10 +105,7 @@ def _register_font_face(rule: tinycss2.ast.AtRule, base_url: str):
             elif name == "font-style":
                 font_style = val
             elif name == "src":
-                for token in decl.value:
-                    if getattr(token, "type", "") == "url":
-                        src_url = token.value
-                        break
+                src_url = _extract_src_url(decl.value)
 
     if font_family and src_url:
         if base_url and not src_url.startswith(("http://", "https://", "file://", "/")):

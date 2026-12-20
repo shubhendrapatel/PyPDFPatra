@@ -122,15 +122,29 @@ def expand_shorthand_properties(style_dict: dict) -> dict:
             # PyPDFPatra currently only renders colors from background-color
             expanded["background-color"] = val
         elif prop == "flex":
-            # Very basic flex shorthand expansion: flex: <grow>
-            # Standard: [ <'flex-grow'> <'flex-shrink'>? || <'flex-basis'> ]
-            parts = val.strip().split()
-            if parts:
-                expanded["flex-grow"] = parts[0]
-                if len(parts) > 1:
-                    expanded["flex-shrink"] = parts[1]
-                if len(parts) > 2:
-                    expanded["flex-basis"] = parts[2]
+            # Standard W3C Flexbox §7.1.1 shorthand expansion:
+            # none | initial | auto | [ <flex-grow> <flex-shrink>? || <flex-basis> ]
+            val_lower = val.strip().lower()
+            if val_lower == "none":
+                expanded["flex-grow"] = "0"
+                expanded["flex-shrink"] = "0"
+                expanded["flex-basis"] = "auto"
+            elif val_lower == "auto":
+                expanded["flex-grow"] = "1"
+                expanded["flex-shrink"] = "1"
+                expanded["flex-basis"] = "auto"
+            elif val_lower == "initial":
+                expanded["flex-grow"] = "0"
+                expanded["flex-shrink"] = "1"
+                expanded["flex-basis"] = "auto"
+            else:
+                parts = val.strip().split()
+                if parts:
+                    expanded["flex-grow"] = parts[0]
+                    if len(parts) > 1:
+                        expanded["flex-shrink"] = parts[1]
+                    if len(parts) > 2:
+                        expanded["flex-basis"] = parts[2]
         elif prop in ("border-top", "border-right", "border-bottom", "border-left"):
             # Expands e.g. 'border-left: 1px solid black' into 'border-left-width', etc.
             temp = {}

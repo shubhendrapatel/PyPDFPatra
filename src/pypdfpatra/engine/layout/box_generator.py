@@ -81,9 +81,9 @@ def generate_box_tree(
     # Determine the fundamental W3C box type and instantiate the Box geometry object
     if tag == "#text":
         box = TextBox(text_content=style.get("content", ""), node=node)
-    elif display in ("block", "list-item"):
-        box = BlockBox(node=node)
     elif tag == "img":
+        # Replaced elements always create an ImageBox regardless of display
+        # (e.g. ``img { display: block; }``).
         src = getattr(node, "props", {}).get("src", "")
         alt_text = getattr(node, "props", {}).get("alt", "")
 
@@ -99,6 +99,8 @@ def generate_box_tree(
             alt_text=alt_text,
             node=node,
         )
+    elif display in ("block", "list-item"):
+        box = BlockBox(node=node)
     elif display == "inline-block":
         box = InlineBlockBox(node=node)
     elif display == "table":
@@ -123,43 +125,46 @@ def generate_box_tree(
     if tag == "#text":
         return box
 
-    # Process children, keeping track of list items for ol/ul tags
-    child_li_counter = 1
-    if tag == "ol" or tag == "ul":
-        start_val = getattr(node, "props", {}).get("start")
-        if start_val is not None:
-            try:
-                child_li_counter = int(start_val)
-            except ValueError:
-                pass
-
-    for child in getattr(node, "children", []):
-        if isinstance(child, Node):
-            child_style = getattr(child, "style", {})
-            child_display = child_style.get("display", "inline").strip().lower()
-
-            # Pass counter down only if it's a list item
-            if child_display == "list-item" or getattr(child, "tag", "") == "li":
-                child_box = generate_box_tree(
-                    child, base_url, _list_index=child_li_counter
-                )
-                child_li_counter += 1
-            else:
-                child_box = generate_box_tree(child, base_url)
-
-            if child_box is not None:
-                if getattr(child_box, "position", "static").startswith("running("):
-                    # Remove from normal flow
+    # Leaf replaced elements (e.g. ImageBox) have children=None; only populate
+    # child boxes, list markers, and pseudo-elements for container boxes.
+    if box.children is not None:
+        # Process children, keeping track of list items for ol/ul tags
+        child_li_counter = 1
+        if tag == "ol" or tag == "ul":
+            start_val = getattr(node, "props", {}).get("start")
+            if start_val is not None:
+                try:
+                    child_li_counter = int(start_val)
+                except ValueError:
                     pass
+
+        for child in getattr(node, "children", []):
+            if isinstance(child, Node):
+                child_style = getattr(child, "style", {})
+                child_display = child_style.get("display", "inline").strip().lower()
+
+                # Pass counter down only if it's a list item
+                if child_display == "list-item" or getattr(child, "tag", "") == "li":
+                    child_box = generate_box_tree(
+                        child, base_url, _list_index=child_li_counter
+                    )
+                    child_li_counter += 1
                 else:
-                    box.children.append(child_box)
+                    child_box = generate_box_tree(child, base_url)
 
-    # 3. Generate MarkerBox for list-items
-    if display == "list-item":
-        _inject_list_marker(box, style, _list_index)
+                if child_box is not None:
+                    if getattr(child_box, "position", "static").startswith("running("):
+                        # Remove from normal flow
+                        pass
+                    else:
+                        box.children.append(child_box)
 
-    # 4. Generate Pseudo-Elements (Phase 8 - Refactored)
-    _process_pseudo_elements(node, box, base_url)
+        # 3. Generate MarkerBox for list-items
+        if display == "list-item":
+            _inject_list_marker(box, style, _list_index)
+
+        # 4. Generate Pseudo-Elements (Phase 8 - Refactored)
+        _process_pseudo_elements(node, box, base_url)
 
     # 5. Populate Positioning fields (Phase 9)
     pos = style.get("position", "static").strip().lower()
