@@ -18,7 +18,7 @@ from pypdfpatra.engine.styling.utils import parse_css_length
 from pypdfpatra.engine.tree import TextBox
 
 DEFAULT_RGB = (0, 0, 0)
-_TARGET_COUNTER_RE = re.compile(r"target-counter\(([^,]+),\s*page\)")
+_TARGET_COUNTER_RE = re.compile(r"target-counter\(([^,]+),\s*([^)]+)\)")
 _TARGET_TEXT_RE = re.compile(r"target-text\(([^)]+)\)")
 _LEADER_RE = re.compile(r"leader\(([^)]*)\)")
 
@@ -52,15 +52,20 @@ def draw_text(
         text_content = text_content.title()
 
     if "target-counter" in text_content and anchor_map:
-        for target_id_raw in _TARGET_COUNTER_RE.findall(text_content):
-            target_id = target_id_raw.strip("#'\" ")
-            if target_id in anchor_map and isinstance(anchor_map[target_id], tuple):
-                replacement = str(anchor_map[target_id][1] + 1)
-            else:
-                replacement = "??"
-            text_content = text_content.replace(
-                f"target-counter({target_id_raw}, page)", replacement
-            )
+
+        def _replace_target_counter(match: re.Match) -> str:
+            target_id = match.group(1).strip("#'\" ")
+            counter_name = match.group(2).strip("'\" ")
+            entry = anchor_map.get(target_id)
+            if not isinstance(entry, tuple):
+                return "??"
+            if counter_name == "page":
+                return str(entry[1] + 1)
+            if len(entry) >= 4 and isinstance(entry[3], dict):
+                return str(entry[3].get(counter_name, 0))
+            return "0"
+
+        text_content = _TARGET_COUNTER_RE.sub(_replace_target_counter, text_content)
 
     if "target-text" in text_content and anchor_map:
         for target_id_raw in _TARGET_TEXT_RE.findall(text_content):
@@ -116,6 +121,15 @@ def draw_text(
     pdf.set_text_color(r, g, b)
     metrics = FontMetrics.get_instance()
     metrics.set_font_safe(pdf, family, size, fpdf_style)
+
+    # Inline pseudo-elements with float: right (e.g. TOC page numbers via
+    # ``a::after { float: right; }``) align flush to the page content right edge.
+    if style.get("float", "none").strip().lower() == "right":
+        content_right = getattr(pdf, "_patra_content_right", pdf.w - content_x)
+        text_w = pdf.get_string_width(text_content)
+        pdf.set_xy(max(content_x, content_right - text_w), local_y)
+        pdf.cell(w=text_w, h=box.h, text=text_content, align="R")
+        return
 
     draw_w = box.w
     if "leader(" in text_content:

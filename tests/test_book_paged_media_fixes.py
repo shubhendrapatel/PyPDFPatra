@@ -27,9 +27,12 @@ def test_background_shorthand_does_not_paint_black_for_initial_or_position() -> 
     assert expand_shorthand_properties({"background": "initial"}) == {
         "background-color": "transparent"
     }
-    assert expand_shorthand_properties({"background": "center / cover"}) == {}
+    assert expand_shorthand_properties({"background": "center / cover"}) == {
+        "background-size": "cover"
+    }
     assert expand_shorthand_properties({"background": "#dde url(a.png) no-repeat"}) == {
-        "background-color": "#dde"
+        "background-color": "#dde",
+        "background-image": "url(a.png)",
     }
 
 
@@ -112,3 +115,96 @@ def test_break_after_right_blank_page_and_toc_target_text_leader() -> None:
         # Page 4 overflows out of clean chapter-start page 3 back into default running headers
         assert "First Chapter" in p4
         assert "4" in p4
+
+
+def test_custom_css_counters_and_target_counter_named() -> None:
+    """counter-reset/increment, counter(name), and target-counter(id, name) resolve."""
+    html_str = """<!doctype html>
+    <html>
+      <head>
+        <style>
+          html { counter-reset: ch; }
+          h2 { counter-increment: ch; }
+          h2::before { content: "Chapter " counter(ch) ": "; display: block; }
+          .toc a::before {
+            content: target-counter(attr(href), ch) ". " target-text(attr(href));
+          }
+        </style>
+      </head>
+      <body>
+        <div class="toc">
+          <p><a href="#c1"></a></p>
+          <p><a href="#c2"></a></p>
+        </div>
+        <h2 id="c1">Alpha</h2>
+        <h2 id="c2">Beta</h2>
+      </body>
+    </html>
+    """
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as tmp:
+        HTML(string=html_str).write_pdf(tmp.name)
+        text = subprocess.run(
+            ["pdftotext", tmp.name, "-"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert "1. Alpha" in text
+        assert "2. Beta" in text
+        assert "Chapter 1:" in text
+        assert "Chapter 2:" in text
+        assert "counter(" not in text
+        assert "target-counter(" not in text
+
+
+def test_border_radius_elliptical_parsing_and_cover_rect() -> None:
+    """parse_border_radius handles elliptical slash syntax and compute_cover_rect scales."""
+    from pypdfpatra.rendering.clipping import compute_cover_rect, parse_border_radius
+
+    radii = parse_border_radius("0 0 50% 50% / 0 0 20pt 20pt", box_w=200.0, box_h=100.0)
+    assert radii is not None
+    assert radii[0] == (0.0, 0.0)
+    assert radii[1] == (0.0, 0.0)
+    assert radii[2] == (100.0, 20.0)
+    assert radii[3] == (100.0, 20.0)
+
+    dx, dy, dw, dh = compute_cover_rect(0.0, 0.0, 100.0, 200.0, 200.0, 200.0)
+    assert (dw, dh) == (200.0, 200.0)
+    assert (dx, dy) == (-50.0, 0.0)
+
+
+def test_absolute_position_anchors_to_current_page_when_icb() -> None:
+    """Out-of-flow absolute child on page 2+ anchors to its own page, not page 1."""
+    html_str = """<!doctype html>
+    <html>
+      <head>
+        <style>
+          @page { size: 100mm 100mm; margin: 0; }
+          section { page-break-after: always; }
+          .cover { position: absolute; left: 0; bottom: 0; width: 100mm; height: 20mm; }
+        </style>
+      </head>
+      <body>
+        <section><div class="cover">Front Cover</div></section>
+        <section><div class="cover">Back Cover</div></section>
+      </body>
+    </html>
+    """
+    with tempfile.NamedTemporaryFile(suffix=".pdf") as tmp:
+        HTML(string=html_str).write_pdf(tmp.name)
+        p1 = subprocess.run(
+            ["pdftotext", "-f", "1", "-l", "1", tmp.name, "-"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        p2 = subprocess.run(
+            ["pdftotext", "-f", "2", "-l", "2", tmp.name, "-"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert "Front Cover" in p1
+        assert "Back Cover" not in p1
+        assert "Back Cover" in p2
+

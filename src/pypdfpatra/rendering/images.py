@@ -12,6 +12,11 @@ from pypdfpatra.defaults import DEFAULT_FONT_FAMILY
 from pypdfpatra.engine.font_metrics import FontMetrics
 from pypdfpatra.engine.tree import Box
 from pypdfpatra.logger import logger
+from pypdfpatra.rendering.clipping import (
+    compute_cover_rect,
+    parse_border_radius,
+    rounded_rect_clip,
+)
 
 
 def draw_image(
@@ -35,8 +40,27 @@ def draw_image(
     content_x = border_box_x + border_left + box.padding_left
     local_y = border_box_y + border_top + box.padding_top
 
+    radii = parse_border_radius(style.get("border-radius"), box.w, box.h)
+    object_fit = style.get("object-fit", "fill").strip().lower()
+    use_cover = object_fit == "cover"
+
     try:
-        pdf.image(name=img_src, x=content_x, y=local_y, w=box.w, h=box.h)
+        if use_cover:
+            dx, dy, dw, dh = compute_cover_rect(
+                content_x,
+                local_y,
+                box.w,
+                box.h,
+                getattr(box, "image_w", 0.0),
+                getattr(box, "image_h", 0.0),
+            )
+            with rounded_rect_clip(pdf, content_x, local_y, box.w, box.h, radii):
+                pdf.image(name=img_src, x=dx, y=dy, w=dw, h=dh)
+        elif radii is not None:
+            with rounded_rect_clip(pdf, content_x, local_y, box.w, box.h, radii):
+                pdf.image(name=img_src, x=content_x, y=local_y, w=box.w, h=box.h)
+        else:
+            pdf.image(name=img_src, x=content_x, y=local_y, w=box.w, h=box.h)
     except Exception as e:
         logger.warning(f"Failed to render image {img_src}: {e}")
         pdf.set_draw_color(200, 200, 200)

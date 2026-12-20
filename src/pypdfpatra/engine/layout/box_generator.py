@@ -39,9 +39,49 @@ from pypdfpatra.engine.tree import (
     TextBox,
 )
 
+_COUNTER_CALL_RE = re.compile(r"counter\(\s*([a-zA-Z0-9_-]+)\s*\)")
+
+
+def _apply_css_counters(style: dict, counters: dict[str, int]) -> None:
+    """Apply CSS ``counter-reset`` and ``counter-increment`` declarations."""
+    reset_val = style.get("counter-reset", "").strip()
+    if reset_val and reset_val.lower() != "none":
+        tokens = reset_val.split()
+        idx = 0
+        while idx < len(tokens):
+            name = tokens[idx]
+            val = 0
+            if idx + 1 < len(tokens):
+                try:
+                    val = int(tokens[idx + 1])
+                    idx += 1
+                except ValueError:
+                    pass
+            counters[name] = val
+            idx += 1
+
+    inc_val = style.get("counter-increment", "").strip()
+    if inc_val and inc_val.lower() != "none":
+        tokens = inc_val.split()
+        idx = 0
+        while idx < len(tokens):
+            name = tokens[idx]
+            step = 1
+            if idx + 1 < len(tokens):
+                try:
+                    step = int(tokens[idx + 1])
+                    idx += 1
+                except ValueError:
+                    pass
+            counters[name] = counters.get(name, 0) + step
+            idx += 1
+
 
 def generate_box_tree(
-    node: Node, base_url: str = "", _list_index: int = None
+    node: Node,
+    base_url: str = "",
+    _list_index: int = None,
+    _counters: dict[str, int] | None = None,
 ) -> Box | None:
     """
     Recursively processes an HTML DOM Node and generates the appropriate W3C
@@ -49,6 +89,9 @@ def generate_box_tree(
     """
     if not isinstance(node, Node):
         return None
+    if _counters is None:
+        _counters = {}
+
     style = getattr(node, "style", {})
     float_mode = style.get("float", "none").strip().lower()
     display = style.get("display", "inline").strip().lower()
@@ -61,6 +104,12 @@ def generate_box_tree(
         return None  # Node and its children generate no boxes
 
     tag = getattr(node, "tag", "")
+    if tag != "#text":
+        _apply_css_counters(style, _counters)
+        if _counters:
+            props = getattr(node, "props", None)
+            if isinstance(props, dict):
+                props["_counters"] = dict(_counters)
 
     # Process form inputs (synthesize text children representing their values)
     if tag in ("input", "textarea") and display != "none":
@@ -146,11 +195,16 @@ def generate_box_tree(
                 # Pass counter down only if it's a list item
                 if child_display == "list-item" or getattr(child, "tag", "") == "li":
                     child_box = generate_box_tree(
-                        child, base_url, _list_index=child_li_counter
+                        child,
+                        base_url,
+                        _list_index=child_li_counter,
+                        _counters=_counters,
                     )
                     child_li_counter += 1
                 else:
-                    child_box = generate_box_tree(child, base_url)
+                    child_box = generate_box_tree(
+                        child, base_url, _counters=_counters
+                    )
 
                 if child_box is not None:
                     if getattr(child_box, "position", "static").startswith("running("):
@@ -164,7 +218,7 @@ def generate_box_tree(
             _inject_list_marker(box, style, _list_index)
 
         # 4. Generate Pseudo-Elements (Phase 8 - Refactored)
-        _process_pseudo_elements(node, box, base_url)
+        _process_pseudo_elements(node, box, base_url, _counters)
 
     # 5. Populate Positioning fields (Phase 9)
     pos = style.get("position", "static").strip().lower()
@@ -261,6 +315,7 @@ def _merge_pseudo_style(node: Node, pseudo_style: dict) -> dict:
         "line-height",
         "letter-spacing",
         "text-transform",
+        "text-align",
     )
     host_style = getattr(node, "style", {}) or {}
     merged = {k: host_style[k] for k in inherited_keys if k in host_style}
@@ -268,56 +323,112 @@ def _merge_pseudo_style(node: Node, pseudo_style: dict) -> dict:
     return merged
 
 
-def _process_pseudo_elements(node: Node, box: Box, base_url: str):
+def _resolve_pseudo_content(
+    raw_content: str, node: Node, counters: dict[str, int]
+) -> str:
+    """Resolve CSS ``content`` tokens: quoted strings, ``attr()``, ``counter()``."""
+    import tinycss2
+
+    def _resolve_attr(match: re.Match) -> str:
+        attr_name = match.group(1)
+        return getattr(node, "props", {}).get(attr_name, "")
+
+    def _resolve_counter(match: re.Match) -> str:
+        cname = match.group(1)
+        return str(counters.get(cname, 0))
+
+    tokens = tinycss2.parse_component_value_list(raw_content, skip_comments=True)
+    parts: list[str] = []
+    for tok in tokens:
+        t_type = getattr(tok, "type", "")
+        if t_type == "whitespace":
+            continue
+        if t_type == "string":
+            parts.append(tok.value)
+        else:
+            serialized = tok.serialize() if hasattr(tok, "serialize") else str(tok)
+            serialized = re.sub(r"attr\((\w+)\)", _resolve_attr, serialized)
+            serialized = _COUNTER_CALL_RE.sub(_resolve_counter, serialized)
+            parts.append(serialized)
+    return "".join(parts)
+
+
+def _build_pseudo_box(
+    pseudo_name: str,
+    pseudo_style: dict,
+    node: Node,
+    parent_box: Box,
+    base_url: str,
+    counters: dict[str, int],
+) -> Box | None:
+    """Construct either a container box (block/positioned) or inline TextBox."""
+    raw_content = pseudo_style.get("content")
+    if raw_content is None:
+        return None
+    if raw_content.strip().lower() in ("none", "normal"):
+        return None
+
+    content_val = _resolve_pseudo_content(raw_content, node, counters)
+    merged_style = _merge_pseudo_style(node, pseudo_style)
+
+    p_display = merged_style.get("display", "inline").strip().lower()
+    p_position = merged_style.get("position", "static").strip().lower()
+    is_block_container = isinstance(parent_box, BlockBox) and (
+        p_display in ("block", "flex", "table")
+        or p_position in ("absolute", "fixed")
+    )
+
+    if is_block_container:
+        pseudo_node = Node(tag=f"::{pseudo_name}", props={})
+        pseudo_node.parent = node
+        pseudo_node.style = merged_style
+        if p_position in ("absolute", "fixed") and p_display == "inline":
+            pseudo_node.style["display"] = "block"
+        if content_val:
+            text_child = Node(tag="#text", props={})
+            text_child.parent = pseudo_node
+            text_child.style = _merge_pseudo_style(
+                pseudo_node, {"content": content_val}
+            )
+            pseudo_node.children.append(text_child)
+        return generate_box_tree(pseudo_node, base_url, _counters=counters)
+
+    if not content_val:
+        return None
+
+    pseudo_node = Node(tag="#text", props={})
+    pseudo_node.parent = node
+    pseudo_node.style = merged_style
+    pseudo_node.style["content"] = content_val
+    return generate_box_tree(pseudo_node, base_url, _counters=counters)
+
+
+def _process_pseudo_elements(
+    node: Node,
+    box: Box,
+    base_url: str,
+    counters: dict[str, int] | None = None,
+) -> None:
     """
-    Synthesizes virtual nodes for ::before and ::after pseudo-elements.
+    Synthesizes virtual boxes for ::before and ::after pseudo-elements.
     """
-    # Handle ::before
+    active_counters = counters if counters is not None else {}
+
     before_style = node.pseudos.get("before")
     if before_style and "content" in before_style:
-        content_val = before_style["content"]
-        if content_val and content_val != "none":
-            # 1. Resolve attr(...) - e.g. attr(href)
-            def _resolve_attr(match):
-                attr_name = match.group(1)
-                return getattr(node, "props", {}).get(attr_name, "")
+        pseudo_box = _build_pseudo_box(
+            "before", before_style, node, box, base_url, active_counters
+        )
+        if pseudo_box is not None:
+            box.children.insert(0, pseudo_box)
 
-            content_val = re.sub(r"attr\((\w+)\)", _resolve_attr, content_val)
-
-            # 2. Cleanup quotes from strings in content property
-            # content: "Page " target-counter(...) -> Page target-counter(...)
-            content_val = content_val.replace('"', "").replace("'", "")
-
-            pseudo_node = Node(tag="#text", props={})
-            pseudo_node.parent = node
-            pseudo_node.style = _merge_pseudo_style(node, before_style)
-            pseudo_node.style["content"] = content_val
-            pseudo_box = generate_box_tree(pseudo_node, base_url)
-            if pseudo_box:
-                box.children.insert(0, pseudo_box)
-
-    # Handle ::after
     after_style = node.pseudos.get("after")
     if after_style and "content" in after_style:
-        content_val = after_style["content"]
-        if content_val and content_val != "none":
-            # 1. Resolve attr(...) - e.g. attr(href)
-            def _resolve_attr(match):
-                attr_name = match.group(1)
-                return getattr(node, "props", {}).get(attr_name, "")
-
-            content_val = re.sub(r"attr\((\w+)\)", _resolve_attr, content_val)
-
-            # 2. Cleanup quotes
-            content_val = content_val.replace('"', "").replace("'", "")
-
-            pseudo_node = Node(tag="#text", props={})
-            pseudo_node.parent = node
-            pseudo_node.style = _merge_pseudo_style(node, after_style)
-            pseudo_node.style["content"] = content_val
-            pseudo_box = generate_box_tree(pseudo_node, base_url)
-            if pseudo_box:
-                box.children.append(pseudo_box)
+        pseudo_box = _build_pseudo_box(
+            "after", after_style, node, box, base_url, active_counters
+        )
+        if pseudo_box is not None:
+            box.children.append(pseudo_box)
 
 
 def _int_to_roman(n: int) -> str:

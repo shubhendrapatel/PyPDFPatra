@@ -540,8 +540,10 @@ def _layout_block_children(
     current_cb_w = box.w
 
     for child_box in box.children:
-        # Phase 9: Remove absolute/fixed from flow
+        # Phase 9: Remove absolute/fixed from flow, but record the child's
+        # static flow Y so positioning.py resolves its containing page accurately.
         if child_box.position in ("absolute", "fixed"):
+            child_box.y = current_border_box_bottom
             continue
 
         # Handle Clearance

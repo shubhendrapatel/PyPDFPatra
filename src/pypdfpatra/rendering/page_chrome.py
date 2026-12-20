@@ -44,12 +44,15 @@ def collect_fixed_boxes(boxes: list[Box]) -> list[Box]:
 
 
 def _extract_box_text(box: Box) -> str:
-    """Collect plain text content inside ``box`` (used for ``target-text()``)."""
+    """Collect plain DOM text inside ``box``, excluding ``::before``/``::after``."""
     parts: list[str] = []
     stack = [box]
     while stack:
         cur = stack.pop()
         if cur is None:
+            continue
+        cur_tag = getattr(getattr(cur, "node", None), "tag", "")
+        if cur is not box and cur_tag in ("::before", "::after"):
             continue
         if cur.__class__.__name__ == "TextBox":
             txt = getattr(cur, "text_content", "")
@@ -84,12 +87,18 @@ def register_page_anchors(pdf: fpdf.FPDF, pages: list[PageBox]) -> dict:
 
             if anchor_names:
                 target_text = _extract_box_text(box)
+                target_counters = dict(props.get("_counters", {}))
                 for anchor_key in anchor_names:
                     if anchor_key not in anchor_map:
                         local_y = box.y + getattr(box, "margin_top", 0.0)
                         link_id = pdf.add_link()
                         pdf.set_link(link_id, y=local_y, page=page_idx + 1)
-                        anchor_map[anchor_key] = (link_id, page_idx, target_text)
+                        anchor_map[anchor_key] = (
+                            link_id,
+                            page_idx,
+                            target_text,
+                            target_counters,
+                        )
 
             children = getattr(box, "children", None)
             if children:
@@ -128,6 +137,7 @@ def register_anchors(
 
             if anchor_names:
                 target_text = _extract_box_text(box)
+                target_counters = dict(props.get("_counters", {}))
                 for anchor_key in anchor_names:
                     if anchor_key not in anchor_map:
                         border_box_y = (box.y + curr_dy) + getattr(
@@ -145,7 +155,12 @@ def register_anchors(
 
                         link_id = pdf.add_link()
                         pdf.set_link(link_id, y=local_y, page=page_idx + 1)
-                        anchor_map[anchor_key] = (link_id, page_idx, target_text)
+                        anchor_map[anchor_key] = (
+                            link_id,
+                            page_idx,
+                            target_text,
+                            target_counters,
+                        )
 
             if hasattr(box, "children") and box.children:
                 _collect(box.children, curr_dy)

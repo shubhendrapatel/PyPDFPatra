@@ -118,7 +118,8 @@ def expand_shorthand_properties(style_dict: dict) -> dict:
         elif prop == "border":
             _expand_border_shorthand(val, expanded)
         elif prop == "background":
-            # Extract a valid color token if present; reset keywords map to transparent
+            # Extract color, background-size, and url() components if present;
+            # reset keywords map to transparent without black-fill fallback.
             from pypdfpatra.colors import parse_color_optional
 
             val_stripped = val.strip()
@@ -128,12 +129,14 @@ def expand_shorthand_properties(style_dict: dict) -> dict:
             elif parse_color_optional(val_stripped) is not None:
                 expanded["background-color"] = val_stripped
             else:
-                # Scan individual whitespace-delimited tokens (ignoring url()/slashes)
-                # for a valid color component, e.g. "#eee url(...) no-repeat"
                 for token in val_stripped.split():
-                    if parse_color_optional(token) is not None:
+                    tok_low = token.lower()
+                    if tok_low in ("cover", "contain"):
+                        expanded["background-size"] = tok_low
+                    elif tok_low.startswith("url("):
+                        expanded["background-image"] = token
+                    elif parse_color_optional(token) is not None:
                         expanded["background-color"] = token
-                        break
         elif prop == "flex":
             # Standard W3C Flexbox §7.1.1 shorthand expansion:
             # none | initial | auto | [ <flex-grow> <flex-shrink>? || <flex-basis> ]

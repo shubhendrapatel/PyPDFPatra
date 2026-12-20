@@ -275,6 +275,9 @@ def draw_boxes(
                     box_stack = [box]
                     while box_stack:
                         curr = box_stack.pop()
+                        curr_tag = getattr(getattr(curr, "node", None), "tag", "")
+                        if curr is not box and curr_tag in ("::before", "::after"):
+                            continue
                         if curr.box_type == BOX_TYPE_TEXT:
                             text_content += curr.text_content
                         if getattr(curr, "children", None):

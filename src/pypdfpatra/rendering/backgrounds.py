@@ -6,10 +6,22 @@ Block and inline element background painters (page-local coordinates).
 
 from __future__ import annotations
 
+import re
+
 import fpdf
 
 from pypdfpatra.colors import parse_color_optional
+from pypdfpatra.engine.context import get_current_context
+from pypdfpatra.engine.image import get_image_info
 from pypdfpatra.engine.tree import Box
+from pypdfpatra.logger import logger
+from pypdfpatra.rendering.clipping import (
+    compute_cover_rect,
+    parse_border_radius,
+    rounded_rect_clip,
+)
+
+_BG_URL_RE = re.compile(r"url\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE)
 
 
 def draw_background(
@@ -23,30 +35,86 @@ def draw_background(
     page_names: dict | None = None,
     skip_clipping: bool = False,
 ) -> None:
-    """Paint a box's background color in page-local coordinates."""
+    """Paint a box's background color and/or background-image in local coordinates."""
     if style.get("visibility") == "hidden":
         return
+    if border_box_w <= 0 or border_box_h <= 0:
+        return
+
+    radii = parse_border_radius(
+        style.get("border-radius"), border_box_w, border_box_h
+    )
+
     bg_color_str = style.get("background-color")
-    if not bg_color_str or bg_color_str == "transparent":
-        return
+    if bg_color_str and bg_color_str != "transparent":
+        rgb = parse_color_optional(bg_color_str)
+        if rgb is not None and rgb[0] is not None:
+            r, g, b = rgb
+            if radii is not None:
+                with rounded_rect_clip(
+                    pdf, border_box_x, border_box_y, border_box_w, border_box_h, radii
+                ):
+                    pdf.set_fill_color(r, g, b)
+                    pdf.rect(
+                        x=border_box_x,
+                        y=border_box_y,
+                        w=border_box_w,
+                        h=border_box_h,
+                        style="F",
+                    )
+                    pdf.set_fill_color(0, 0, 0)
+            else:
+                pdf.set_fill_color(r, g, b)
+                pdf.rect(
+                    x=border_box_x,
+                    y=border_box_y,
+                    w=border_box_w,
+                    h=border_box_h,
+                    style="F",
+                )
+                pdf.set_fill_color(0, 0, 0)
 
-    rgb = parse_color_optional(bg_color_str)
-    if rgb is None:
-        return
-    r, g, b = rgb
-    if r is None:
-        return
-
-    if border_box_w > 0 and border_box_h > 0:
-        pdf.set_fill_color(r, g, b)
-        pdf.rect(
-            x=border_box_x,
-            y=border_box_y,
-            w=border_box_w,
-            h=border_box_h,
-            style="F",
-        )
-        pdf.set_fill_color(0, 0, 0)
+    bg_img_str = style.get("background-image")
+    if bg_img_str and bg_img_str.strip().lower() != "none":
+        url_match = _BG_URL_RE.search(bg_img_str)
+        if url_match:
+            src = url_match.group(2).strip()
+            ctx = get_current_context()
+            base_url = ctx.base_url if ctx is not None else ""
+            info = get_image_info(src, base_url)
+            if info:
+                img_src = info["src"]
+                img_w = info["width"]
+                img_h = info["height"]
+                bg_size = style.get("background-size", "").strip().lower()
+                if "cover" in bg_size:
+                    dx, dy, dw, dh = compute_cover_rect(
+                        border_box_x,
+                        border_box_y,
+                        border_box_w,
+                        border_box_h,
+                        img_w,
+                        img_h,
+                    )
+                else:
+                    dx, dy, dw, dh = (
+                        border_box_x,
+                        border_box_y,
+                        border_box_w,
+                        border_box_h,
+                    )
+                try:
+                    with rounded_rect_clip(
+                        pdf,
+                        border_box_x,
+                        border_box_y,
+                        border_box_w,
+                        border_box_h,
+                        radii,
+                    ):
+                        pdf.image(name=img_src, x=dx, y=dy, w=dw, h=dh)
+                except Exception as e:
+                    logger.warning(f"Failed to render background-image {img_src}: {e}")
 
 
 def draw_inline_backgrounds(

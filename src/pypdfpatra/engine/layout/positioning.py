@@ -77,15 +77,23 @@ def layout_positioned_children(
             root_font_size=root_font_size,
         )
 
-        # Fixed elements anchor to the full page viewport (resolved from the
-        # active PageGeometryTracker so landscape/custom page sizes work);
-        # absolute elements anchor to the nearest positioned ancestor's padding box.
+        # Fixed elements anchor to the full page viewport; absolute elements
+        # without a positioned ancestor (is_icb) anchor to the page area of the
+        # page where they appear in flow; otherwise anchor to the nearest
+        # positioned ancestor's padding box.
         if child_pos == "fixed":
             curr_page = page_tracker.page_for_y(box.y, current_page_name)
             ref_x = 0.0
             ref_y = curr_page.virtual_y_start
             ref_w = curr_page.width
             ref_h = curr_page.height
+        elif pos_cb.is_icb:
+            anchor_y = child_box.y if child_box.y > 0.0 else box.y
+            curr_page = page_tracker.page_for_y(anchor_y, current_page_name)
+            ref_x = curr_page.margin_left
+            ref_y = curr_page.content_top
+            ref_w = curr_page.content_width
+            ref_h = curr_page.content_height
         else:
             ref_x, ref_y, ref_w, ref_h = pos_cb.x, pos_cb.y, pos_cb.w, pos_cb.h
 
