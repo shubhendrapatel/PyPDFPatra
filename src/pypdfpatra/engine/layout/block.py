@@ -560,7 +560,11 @@ def _layout_block_children(
 
         # If we are in the main document flow (ICB) AND at a page boundary,
         # ensure content does not start above top margin.
-        if pos_cb and getattr(box, "position", "static") == "static":
+        if (
+            pos_cb
+            and pos_cb.is_icb
+            and getattr(box, "position", "static") == "static"
+        ):
             if current_border_box_bottom < curr_page.content_top:
                 current_border_box_bottom = curr_page.content_top
 

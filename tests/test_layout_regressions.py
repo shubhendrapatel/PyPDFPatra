@@ -181,3 +181,125 @@ def test_multipage_table_and_paged_media_end_to_end():
 
     pages = len(re.findall(rb"/Type\s*/Page\b", pdf_bytes))
     assert pages >= 2
+
+
+def test_inline_block_form_controls_stay_inside_box():
+    """InlineBlockBox children must not be clamped to @page content_top."""
+    from pypdfpatra.engine.context import DocumentContext
+
+    html = """
+    <html>
+      <head>
+        <style>
+          @page { size: A4; margin: 50pt; }
+          body { margin: 0; padding: 0; }
+        </style>
+      </head>
+      <body>
+        <form>
+          <input type="text" value="Text input value" style="border: 1px solid blue;">
+          <button style="background-color: #004d99; color: white; padding: 5px 10px; border: none;">Action</button>
+          <textarea style="width: 100%; height: 50px; border: 1px solid gray;">Multi-line textarea content.</textarea>
+        </form>
+      </body>
+    </html>
+    """
+    with DocumentContext() as ctx:
+        root = build_tree(html)
+        css = parse_stylesheets(root, "")
+        ctx.page_rules = css["page_rules"]
+        apply_styles(root, css["qualified_rules"])
+        resolve_styles(root)
+        root_box = generate_box_tree(root, "")
+        layout_block_context(
+            root_box, 50.0, 50.0, 495.0, page_rules=css["page_rules"], is_root=True
+        )
+
+        controls = {}
+        stack = [root_box]
+        while stack:
+            b = stack.pop()
+            tag = getattr(getattr(b, "node", None), "tag", None)
+            if tag in ("input", "button", "textarea"):
+                controls[tag] = b
+            for c in getattr(b, "children", None) or []:
+                stack.append(c)
+
+        for tag in ("input", "button", "textarea"):
+            ctrl = controls[tag]
+            assert ctrl.children, f"{tag} should have child text line"
+            child = ctrl.children[0]
+            # Text child must start at the top of the control's content box,
+            # not shifted down by the page's 50pt top margin.
+            assert abs(child.y - ctrl.y) < 1.0, (
+                f"{tag} child.y={child.y} drifted from ctrl.y={ctrl.y}"
+            )
+            assert child.y + child.h <= ctrl.y + ctrl.h + 1.0
+
+
+def test_headerless_table_rowspan_breaks_cleanly_to_next_page():
+    """Rows in tables without <thead> break at content_bottom with rowspan intact."""
+    spacer = "".join(f"<p>Line {i}</p>" for i in range(28))
+    html = f"""
+    <html>
+      <head>
+        <style>
+          @page {{ size: A4; margin: 60pt; }}
+          body {{ margin: 0; padding: 0; }}
+          p {{ margin: 0; line-height: 24pt; }}
+          td {{ border: 1pt solid #999; padding: 6pt; }}
+        </style>
+      </head>
+      <body>
+        {spacer}
+        <table>
+          <tr><td>Top A</td><td>Top B</td></tr>
+          <tr><td rowspan="2">Span 2</td><td>Mid B</td></tr>
+          <tr><td>Bot B</td></tr>
+        </table>
+      </body>
+    </html>
+    """
+    from pypdfpatra.engine import paginate_box_tree
+    from pypdfpatra.engine.context import DocumentContext
+    from pypdfpatra.engine.page import PageGeometryTracker
+
+    with DocumentContext() as ctx:
+        root = build_tree(html)
+        css = parse_stylesheets(root, "")
+        ctx.page_rules = css["page_rules"]
+        apply_styles(root, css["qualified_rules"])
+        resolve_styles(root)
+        root_box = generate_box_tree(root, "")
+        tracker = PageGeometryTracker(page_rules=ctx.page_rules, page_map=ctx.page_map)
+        ctx.page_tracker = tracker
+        layout_block_context(
+            root_box,
+            60.0,
+            60.0,
+            475.0,
+            page_map=ctx.page_map,
+            page_rules=ctx.page_rules,
+            is_root=True,
+            page_tracker=tracker,
+        )
+        pages = paginate_box_tree(
+            root_box, page_rules=ctx.page_rules, page_tracker=tracker
+        )
+        assert len(pages) >= 2
+
+        for page in pages:
+            limit = page.height - page.margin_bottom
+            stack = list(page.children)
+            while stack:
+                b = stack.pop()
+                if b.__class__.__name__ == "TableCellBox":
+                    bottom = b.y + b.h + b.padding_bottom + b.border_bottom
+                    assert bottom <= limit + 0.5, (
+                        f"TableCellBox overflowed page {page.page_index + 1}: "
+                        f"bottom={bottom:.2f} > limit={limit:.2f}"
+                    )
+                for c in getattr(b, "children", None) or []:
+                    stack.append(c)
+
+

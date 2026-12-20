@@ -345,9 +345,26 @@ def layout_table_context(
         else:
             thead_resolved = True
 
-        if thead_resolved and thead_rows:
+        if thead_resolved:
             curr_page = page_tracker.page_for_y(current_row_y, current_page_name)
-            if current_row_y + row.h + v_spacing > curr_page.content_bottom:
+            # Keep a row (and any cells spanning downward via rowspan) intact
+            # when it would overflow the page content bottom edge.
+            row_max_span_h = row.h
+            for cell in cells:
+                rsp = cell_metadata[id(cell)]["rowspan"]
+                if rsp > 1:
+                    span_h = (
+                        sum(row_heights[r_idx : r_idx + rsp]) + (rsp - 1) * v_spacing
+                    )
+                    if span_h > row_max_span_h:
+                        row_max_span_h = span_h
+
+            row_needed_h = row_max_span_h + v_spacing
+            # Only push down if the row can fit on a fresh page (avoid infinite loop)
+            if (
+                current_row_y + row_needed_h > curr_page.content_bottom
+                and current_row_y > curr_page.content_top + thead_h + 1.0
+            ):
                 next_page = page_tracker.next_page(
                     curr_page.page_index, current_page_name
                 )
