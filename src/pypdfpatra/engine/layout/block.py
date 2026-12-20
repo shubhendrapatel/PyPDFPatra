@@ -409,6 +409,32 @@ def _resolve_image_box_size(
                 image_box.margin_right = max(0.0, remaining_w - image_box.margin_left)
 
 
+def _measure_laid_out_content_width(box: Box) -> float:
+    """Measure the shrink-to-fit content width of a laid-out block box."""
+    origin_x = box.x
+    max_right = origin_x
+    stack = list(getattr(box, "children", None) or [])
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        cur_children = getattr(cur, "children", None)
+        if not cur_children:
+            # Leaf box (TextBox, ImageBox, MarkerBox, or empty styled box)
+            right_edge = (
+                cur.x
+                + cur.w
+                + getattr(cur, "padding_right", 0.0)
+                + getattr(cur, "border_right", 0.0)
+                + getattr(cur, "margin_right", 0.0)
+            )
+            if right_edge > max_right:
+                max_right = right_edge
+        else:
+            stack.extend(cur_children)
+    return max(0.0, max_right - origin_x)
+
+
 def _wrap_inline_children(box: Box) -> None:
     """Pass 1: Wrap contiguous inline/text boxes into W3C anonymous block boxes"""
     new_children = []
@@ -816,13 +842,15 @@ def _layout_block_children(
             else:
                 # If it's a float, pre-calculate its width to determine target x
                 target_x = current_content_x
+                float_is_auto_width = False
                 if child_box.float_mode != "none":
-                    _resolve_box_geometry(
+                    _, float_css_w, _, _ = _resolve_box_geometry(
                         child_box,
                         current_cb_w,
                         child_style,
                         root_font_size=root_font_size,
                     )
+                    float_is_auto_width = float_css_w is None
                     total_w = (
                         child_box.margin_left
                         + child_box.border_left
@@ -864,6 +892,18 @@ def _layout_block_children(
                     float_manager=child_float_manager,
                     page_tracker=page_tracker,
                 )
+
+                # W3C CSS 2.1 §10.3.5: non-replaced floats with width: auto use
+                # shrink-to-fit width rather than expanding to the full container.
+                if child_box.float_mode != "none" and float_is_auto_width:
+                    shrunk_w = _measure_laid_out_content_width(child_box)
+                    if shrunk_w < child_box.w:
+                        old_w = child_box.w
+                        child_box.w = shrunk_w
+                        if child_box.float_mode == "right":
+                            from .inline import shift_box
+
+                            shift_box(child_box, old_w - shrunk_w, 0.0)
 
             # If the child was a float, add it to manager (don't advance flow)
             if child_box.float_mode != "none":

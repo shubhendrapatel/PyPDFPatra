@@ -50,3 +50,59 @@ def test_float_manager_narrows_line_geometry_for_intersecting_floats():
     line_x, line_w = fm.get_line_geometry(y=100.0, h=15.0, cb_x=0.0, cb_w=500.0)
     assert line_x == 0.0
     assert line_w == 500.0
+
+
+def test_auto_width_float_uses_shrink_to_fit_width():
+    """CSS 2.1 §10.3.5: float: left/right with width: auto shrinks to content."""
+    from pypdfpatra.api import build_tree
+    from pypdfpatra.engine import (
+        apply_styles,
+        generate_box_tree,
+        layout_block_context,
+        parse_stylesheets,
+        resolve_styles,
+    )
+    from pypdfpatra.engine.context import DocumentContext
+
+    html = """<!doctype html>
+    <html>
+      <head>
+        <style>
+          body { margin: 0; padding: 0; }
+          .drop { float: left; font-size: 24pt; }
+          .rbox { float: right; font-size: 12pt; }
+        </style>
+      </head>
+      <body>
+        <p><span class="drop">I</span>T is a truth universally acknowledged.</p>
+        <div><span class="rbox">Hi</span></div>
+      </body>
+    </html>
+    """
+    with DocumentContext():
+        root = build_tree(html)
+        css_data = parse_stylesheets(root, "")
+        apply_styles(root, css_data["qualified_rules"])
+        resolve_styles(root)
+        root_box = generate_box_tree(root, "")
+        layout_block_context(root_box, 0.0, 0.0, 400.0, is_root=True)
+
+        floats = []
+        stack = [root_box]
+        while stack:
+            b = stack.pop()
+            if getattr(b, "float_mode", "none") != "none":
+                floats.append(b)
+            for c in getattr(b, "children", None) or []:
+                stack.append(c)
+
+        left_floats = [b for b in floats if b.float_mode == "left"]
+        right_floats = [b for b in floats if b.float_mode == "right"]
+        assert len(left_floats) == 1
+        assert len(right_floats) == 1
+        # Drop-cap "I" must shrink well below the 400pt containing block
+        assert 0.0 < left_floats[0].w < 40.0
+        # Right-floated "Hi" shrinks and aligns to the right edge (400pt)
+        assert 0.0 < right_floats[0].w < 40.0
+        assert abs((right_floats[0].x + right_floats[0].w) - 400.0) < 1.0
+
