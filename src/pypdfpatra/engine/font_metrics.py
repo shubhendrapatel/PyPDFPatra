@@ -70,8 +70,10 @@ class FontMetrics:
         self._pdf = fpdf.FPDF(unit="pt")
         self._pdf.add_page()
         self._registered_fonts_data: dict[str, dict[str, str]] = {}
-        # Cache for get_text_width: (text, family, size, style) -> width
-        self._width_cache: dict[tuple[str, str, float, str], float] = {}
+        # Size-independent unscaled glyph-unit cache: (text, family, style) -> units
+        self._width_cache: dict[tuple[str, str, str], float] = {}
+        # Fast-path glyph advance-width tables: (family, style) -> (cw, is_ttf) | None
+        self._font_cw_cache: dict[tuple[str, str], tuple[dict, bool] | None] = {}
 
     @classmethod
     def get_instance(cls) -> "FontMetrics":
@@ -95,6 +97,9 @@ class FontMetrics:
                 "style": style,
                 "path": path,
             }
+            # Invalidate any previously cached fallback entry for this family
+            self._font_cw_cache.pop((family, style), None)
+            self._font_cw_cache.pop((family, ""), None)
 
     def set_font_safe(
         self,
@@ -138,6 +143,28 @@ class FontMetrics:
                 state["style"] = ""
                 state["size"] = font_size
 
+    def _resolve_cw_table(
+        self, font_family: str, font_style: str
+    ) -> tuple[dict, bool] | None:
+        """Return ``(cw_dict, is_ttf)`` for direct glyph-width summation."""
+        fkey = (font_family, font_style)
+        if fkey in self._font_cw_cache:
+            return self._font_cw_cache[fkey]
+
+        self.set_font_safe(self._pdf, font_family, 10.0, font_style)
+        font_obj = self._pdf.current_font
+        if (
+            font_obj is not None
+            and not getattr(font_obj, "is_symbol", False)
+            and not getattr(font_obj, "perform_harfbuzz_shaping", False)
+            and hasattr(font_obj, "cw")
+        ):
+            entry = (font_obj.cw, getattr(font_obj, "type", "") == "TTF")
+        else:
+            entry = None
+        self._font_cw_cache[fkey] = entry
+        return entry
+
     def get_text_width(
         self,
         text: str,
@@ -148,17 +175,40 @@ class FontMetrics:
         """
         Returns the width of the given string in points.
         """
-        key = (text, font_family, font_size, font_style)
-        if key in self._width_cache:
-            return self._width_cache[key]
+        if not text:
+            return 0.0
 
+        key = (text, font_family, font_style)
+        units = self._width_cache.get(key)
+        if units is not None:
+            return units * font_size * 0.001
+
+        cw_entry = self._resolve_cw_table(font_family, font_style)
+        if cw_entry is not None:
+            cw, is_ttf = cw_entry
+            if is_ttf:
+                units = float(sum(cw[ord(c)] for c in text))
+                if len(self._width_cache) >= 65536:
+                    self._width_cache.clear()
+                self._width_cache[key] = units
+                return units * font_size * 0.001
+            if text.isascii():
+                try:
+                    units = float(sum(cw[c] for c in text))
+                    if len(self._width_cache) >= 65536:
+                        self._width_cache.clear()
+                    self._width_cache[key] = units
+                    return units * font_size * 0.001
+                except KeyError:
+                    pass
+
+        # Fallback to fpdf2 for symbol fonts, shaping, and core-font checks
         self.set_font_safe(self._pdf, font_family, font_size, font_style)
         w = self._pdf.get_string_width(text)
-
-        # Bound cache size so long-running processes cannot leak memory
-        if len(self._width_cache) >= 8192:
-            self._width_cache.clear()
-        self._width_cache[key] = w
+        if font_size > 0:
+            if len(self._width_cache) >= 65536:
+                self._width_cache.clear()
+            self._width_cache[key] = w / (font_size * 0.001)
         return w
 
     def get_line_height(

@@ -9,13 +9,19 @@ from functools import lru_cache
 
 import pyphen
 
-from pypdfpatra.engine.font_metrics import get_line_height, measure_text, parse_font
+from pypdfpatra.defaults import SMALL_CAPS_RATIO
+from pypdfpatra.engine.font_metrics import FontMetrics, parse_font
 from pypdfpatra.engine.page import PageGeometryTracker, get_page_tracker
+from pypdfpatra.engine.styling.utils import parse_css_length
 from pypdfpatra.engine.tree import Box, LineBox, TextBox
 
 from .common import PosCB
 
 _pyphen_cache = {}
+_TOKEN_SPLIT_RE = re.compile(
+    r"(target-counter\s*\(.*?\)|[ \t\n\r]+)", re.IGNORECASE
+)
+_HYPHEN_SPLIT_RE = re.compile(r"(?<=-)")
 
 
 def _get_pyphen(lang: str = "en"):
@@ -164,7 +170,7 @@ def shift_box(b: Box, dx: float, dy: float) -> None:
     b.y += dy
 
     # Leaf boxes (TextBox, ImageBox, MarkerBox) store children=None.
-    children = getattr(b, "children", None)
+    children = b.children
     if children:
         for child in children:
             shift_box(child, dx, dy)
@@ -247,25 +253,22 @@ def _commit_line(
         # Align bottom of outer box to bottom of line box
         target_outer_y = current_y + (max_h - outer_h)
 
-        # target_outer_y is where the margin-top starts.
-        target_content_y = (
-            target_outer_y
-            + getattr(child, "margin_top", 0)
-            + getattr(child, "border_top", 0)
-            + getattr(child, "padding_top", 0)
-        )
-
-        dy = target_content_y - child.y
-        shift_box(child, dx, dy)
+        if isinstance(child, TextBox):
+            # Fast path for leaf TextBoxes: no margin/border/padding/children
+            child.x += dx
+            child.y = target_outer_y
+        else:
+            target_content_y = (
+                target_outer_y
+                + getattr(child, "margin_top", 0)
+                + getattr(child, "border_top", 0)
+                + getattr(child, "padding_top", 0)
+            )
+            shift_box(child, dx, target_content_y - child.y)
 
         # Coalesce adjacent contiguous TextBoxes from the same DOM node into
         # a single text run so layout uses fewer Box objects and fpdf2 emits
-        # one pdf.cell() call per run instead of one per word/space.
-        is_space_run = (
-            isinstance(child, TextBox)
-            and child.h == 0.0
-            and child.text_content.isspace()
-        )
+        # one pdf.text() call per run instead of one per word/space.
         if (
             line_box.children
             and isinstance(child, TextBox)
@@ -273,7 +276,7 @@ def _commit_line(
             and child.node is line_box.children[-1].node
             and child.computed_font == line_box.children[-1].computed_font
             and (
-                is_space_run
+                (child.h == 0.0 and child.text_content.isspace())
                 or (
                     abs(child.y - line_box.children[-1].y) < 0.01
                     and abs(child.h - line_box.children[-1].h) < 0.01
@@ -333,19 +336,35 @@ def _process_text_box(
             line_w,
         )
 
-    style = getattr(child.node, "style", {}) if child.node else {}
+    child_node = child.node
+    style = getattr(child_node, "style", {}) if child_node else {}
     white_space = style.get("white-space", "normal")
     css_lh = style.get("line-height", "normal")
 
-    family, fpdf_style, size = parse_font(style)
-    computed_font = (family, fpdf_style, size)
+    if child.computed_font:
+        family, fpdf_style, size = child.computed_font
+        computed_font = child.computed_font
+    else:
+        family, fpdf_style, size = parse_font(style)
+        computed_font = (family, fpdf_style, size)
+
+    # Hoist FontMetrics lookup, line height, and style flags out of per-word loop
+    metrics = FontMetrics.get_instance()
+    get_width = metrics.get_text_width
+    word_h = metrics.get_line_height(
+        family, size, fpdf_style, css_line_height=css_lh
+    )
+    variant = style.get("font-variant", "normal").lower()
+    hyphens_mode = style.get("hyphens", "manual").lower()
+    lang = _get_lang(child_node).split("-")[0] if hyphens_mode == "auto" else "en"
+    hyphen_w = (
+        get_width("-", family, size, fpdf_style) if hyphens_mode == "auto" else 0.0
+    )
 
     # Phase 12: Support letter-spacing
     ls_str = style.get("letter-spacing", "normal").strip().lower()
     letter_spacing = 0.0
     if ls_str != "normal":
-        from pypdfpatra.engine.styling.utils import parse_css_length
-
         parsed_ls = parse_css_length(ls_str, font_size=size)
         if parsed_ls is not None:
             letter_spacing = parsed_ls
@@ -362,7 +381,7 @@ def _process_text_box(
     elif transform == "capitalize":
         content = content.title()
 
-    space_width = measure_text(" ", family, size, fpdf_style)
+    space_width = get_width(" ", family, size, fpdf_style)
 
     if white_space == "pre":
         lines = content.split("\n")
@@ -392,7 +411,7 @@ def _process_text_box(
             if not line:
                 continue
 
-            word_w = measure_text(line, family, size, fpdf_style)
+            word_w = get_width(line, family, size, fpdf_style)
             while current_line_width + word_w > line_w:
                 if current_line_width > 0:
                     consumed_h, current_y = _commit_line(
@@ -418,24 +437,20 @@ def _process_text_box(
                 else:
                     break
 
-            word_box = TextBox(text_content=line, node=child.node)
+            word_box = TextBox(text_content=line, node=child_node)
             word_box.w = word_w
-            word_box.h = get_line_height(
-                family, size, fpdf_style, css_line_height=css_lh
-            )
+            word_box.h = word_h
             word_box.x = line_x + current_line_width
             word_box.y = 0.0  # Will be shifted
+            word_box.computed_font = computed_font
 
             current_line_width += word_w
-            current_line_boxes.append((word_box, word_w, word_box.h))
+            current_line_boxes.append((word_box, word_w, word_h))
     else:
         # Preserve newlines and spaces, then handle them according to
         # white-space property.
         # Phase 14: Improve tokenization to support breaking after hyphens
-        # Split by whitespace, and then further split non-whitespace tokens by hyphens
-        raw_tokens = re.split(
-            r"(target-counter\s*\(.*?\)|[ \t\n\r]+)", content, flags=re.IGNORECASE
-        )
+        raw_tokens = _TOKEN_SPLIT_RE.split(content)
         tokens = []
         for t in raw_tokens:
             if not t:
@@ -445,15 +460,44 @@ def _process_text_box(
                 continue
             # Split after hyphen but NOT if it's the only character
             if "-" in t and len(t) > 1:
-                # e.g. "multi-stage" -> ["multi-", "stage"]
-                sub_tokens = re.split(r"(?<=-)", t)
-                tokens.extend([st for st in sub_tokens if st])
+                for st in _HYPHEN_SPLIT_RE.split(t):
+                    if st:
+                        tokens.append(st)
             else:
                 tokens.append(t)
+
+        # For non-justified runs without letter-spacing/small-caps, accumulate
+        # contiguous words+spaces on the same line into a single TextBox run to
+        # avoid allocating and shifting 15-25 TextBoxes per line.
+        can_batch_run = (
+            text_align.strip().lower() != "justify"
+            and letter_spacing == 0.0
+            and variant != "small-caps"
+        )
+        run_parts: list[str] = []
+        run_start_x = 0.0
+        run_width = 0.0
+        run_has_word = False
+
+        def _flush_run() -> None:
+            nonlocal run_width, run_has_word
+            if not run_parts:
+                return
+            run_box = TextBox(text_content="".join(run_parts), node=child_node)
+            run_box.w = run_width
+            run_box.h = word_h if run_has_word else 0.0
+            run_box.x = run_start_x
+            run_box.y = 0.0
+            run_box.computed_font = computed_font
+            current_line_boxes.append((run_box, run_width, run_box.h))
+            run_parts.clear()
+            run_width = 0.0
+            run_has_word = False
 
         for token in tokens:
             if "\n" in token or "\r" in token:
                 if white_space == "pre-line":
+                    _flush_run()
                     consumed_h, current_y = _commit_line(
                         current_line_boxes,
                         line_x,
@@ -481,85 +525,76 @@ def _process_text_box(
 
             if token.isspace():
                 if current_line_width > 0 and not current_line_ends_with_space:
-                    # Clear TextBox for spaces so they exist in the PDF stream
-                    # but have no height to avoid shifting baselines/borders.
-                    s_box = TextBox(text_content=" ", node=child.node)
-                    s_box.w = space_width
-                    s_box.h = 0.0
-                    s_box.x = line_x + current_line_width
-                    s_box.y = 0.0
-                    s_box.computed_font = computed_font
-                    current_line_boxes.append((s_box, s_box.w, s_box.h))
+                    if can_batch_run:
+                        if not run_parts:
+                            run_start_x = line_x + current_line_width
+                        run_parts.append(" ")
+                        run_width += space_width
+                    else:
+                        s_box = TextBox(text_content=" ", node=child_node)
+                        s_box.w = space_width
+                        s_box.h = 0.0
+                        s_box.x = line_x + current_line_width
+                        s_box.y = 0.0
+                        s_box.computed_font = computed_font
+                        current_line_boxes.append((s_box, space_width, 0.0))
 
                     current_line_width += space_width
                     current_line_ends_with_space = True
                 continue
 
-            variant = style.get("font-variant", "normal").lower()
-            if token.lower().startswith("target-counter"):
+            if token[:14].lower() == "target-counter":
                 # Estimate width as a 2-digit page number for layout purposes
-                word_w = measure_text("00", family, size, fpdf_style)
+                word_w = get_width("00", family, size, fpdf_style)
             elif variant == "small-caps":
                 word_w = 0.0
-                from pypdfpatra.defaults import SMALL_CAPS_RATIO
-
                 small_size = size * SMALL_CAPS_RATIO
                 for char in token:
                     if char.islower():
                         word_w += (
-                            measure_text(char.upper(), family, small_size, fpdf_style)
+                            get_width(char.upper(), family, small_size, fpdf_style)
                             + letter_spacing
                         )
                     else:
                         word_w += (
-                            measure_text(char, family, size, fpdf_style)
+                            get_width(char, family, size, fpdf_style)
                             + letter_spacing
                         )
-                # Subtract trailing letter spacing as it's added inside the loop
                 if token:
                     word_w -= letter_spacing
             else:
-                word_w = measure_text(token, family, size, fpdf_style)
-                # Phase 12: Apply letter-spacing to width
+                word_w = get_width(token, family, size, fpdf_style)
                 if letter_spacing != 0 and len(token) > 1:
                     word_w += (len(token) - 1) * letter_spacing
 
             if current_line_width + word_w > line_w:
-                hyphens_mode = style.get("hyphens", "manual").lower()
                 if hyphens_mode == "auto":
-                    lang = _get_lang(child.node).split("-")[0]
-
-                    # Try to hyphenate the word (Cached)
                     hyphenated = _hyphenate_word(lang, token)
                     remaining_space = line_w - current_line_width
-                    hyphen_w = measure_text("-", family, size, fpdf_style)
 
                     best_prefix = None
                     best_prefix_w = 0.0
                     leftover = token
 
                     for prefix, suffix in hyphenated:
-                        # Prefix width + hyphen must fit
-                        p_w = measure_text(prefix, family, size, fpdf_style)
+                        p_w = get_width(prefix, family, size, fpdf_style)
                         if variant == "small-caps":
-                            # Accurate small-caps measurement for prefix
                             p_w = 0.0
+                            small_size = size * SMALL_CAPS_RATIO
                             for char in prefix:
                                 if char.islower():
-                                    from pypdfpatra.defaults import SMALL_CAPS_RATIO
-
                                     p_w += (
-                                        measure_text(
+                                        get_width(
                                             char.upper(),
                                             family,
-                                            size * SMALL_CAPS_RATIO,
+                                            small_size,
                                             fpdf_style,
                                         )
                                         + letter_spacing
                                     )
                                 else:
                                     p_w += (
-                                        measure_text(char, family, size, fpdf_style)
+                                        get_width(char, family, size, fpdf_style)
                                         + letter_spacing
                                     )
                             if prefix:
@@ -571,19 +606,24 @@ def _process_text_box(
                             best_prefix = prefix + "-"
                             best_prefix_w = p_w + hyphen_w
                             leftover = suffix
-                            break  # Found the longest prefix that fits
+                            break
 
                     if best_prefix:
-                        # Commit the prefix and hyphen
-                        p_box = TextBox(text_content=best_prefix, node=child.node)
-                        p_box.w = best_prefix_w
-                        p_box.h = get_line_height(
-                            family, size, fpdf_style, css_line_height=css_lh
-                        )
-                        p_box.x = line_x + current_line_width
-                        p_box.y = 0.0
-                        p_box.computed_font = computed_font
-                        current_line_boxes.append((p_box, best_prefix_w, p_box.h))
+                        if can_batch_run:
+                            if not run_parts:
+                                run_start_x = line_x + current_line_width
+                            run_parts.append(best_prefix)
+                            run_width += best_prefix_w
+                            run_has_word = True
+                            _flush_run()
+                        else:
+                            p_box = TextBox(text_content=best_prefix, node=child_node)
+                            p_box.w = best_prefix_w
+                            p_box.h = word_h
+                            p_box.x = line_x + current_line_width
+                            p_box.y = 0.0
+                            p_box.computed_font = computed_font
+                            current_line_boxes.append((p_box, best_prefix_w, word_h))
 
                         consumed_h, current_y = _commit_line(
                             current_line_boxes,
@@ -605,31 +645,31 @@ def _process_text_box(
                                 current_y, size, parent_box.x, parent_box.w
                             )
 
-                        # Process the remaining part of the word as the new token
                         token = leftover
-                        # Re-calculate word_w for the leftover
                         if variant == "small-caps":
                             word_w = 0.0
+                            small_size = size * SMALL_CAPS_RATIO
                             for char in token:
                                 if char.islower():
                                     word_w += (
-                                        measure_text(
-                                            char.upper(), family, size * 0.8, fpdf_style
+                                        get_width(
+                                            char.upper(), family, small_size, fpdf_style
                                         )
                                         + letter_spacing
                                     )
                                 else:
                                     word_w += (
-                                        measure_text(char, family, size, fpdf_style)
+                                        get_width(char, family, size, fpdf_style)
                                         + letter_spacing
                                     )
                             if token:
                                 word_w -= letter_spacing
                         else:
-                            word_w = measure_text(token, family, size, fpdf_style)
+                            word_w = get_width(token, family, size, fpdf_style)
                             if letter_spacing != 0 and len(token) > 1:
                                 word_w += (len(token) - 1) * letter_spacing
                     elif current_line_width > 0:
+                        _flush_run()
                         consumed_h, current_y = _commit_line(
                             current_line_boxes,
                             line_x,
@@ -651,6 +691,7 @@ def _process_text_box(
                                 current_y, size, parent_box.x, parent_box.w
                             )
                 elif current_line_width > 0:
+                    _flush_run()
                     consumed_h, current_y = _commit_line(
                         current_line_boxes,
                         line_x,
@@ -672,18 +713,25 @@ def _process_text_box(
                             current_y, size, parent_box.x, parent_box.w
                         )
 
-            word_box = TextBox(text_content=token, node=child.node)
-            word_box.w = word_w
-            word_box.h = get_line_height(
-                family, size, fpdf_style, css_line_height=css_lh
-            )
-            word_box.x = line_x + current_line_width
-            word_box.y = 0.0  # Will be shifted
-            word_box.computed_font = computed_font
+            if can_batch_run:
+                if not run_parts:
+                    run_start_x = line_x + current_line_width
+                run_parts.append(token)
+                run_width += word_w
+                run_has_word = True
+            else:
+                word_box = TextBox(text_content=token, node=child_node)
+                word_box.w = word_w
+                word_box.h = word_h
+                word_box.x = line_x + current_line_width
+                word_box.y = 0.0  # Will be shifted
+                word_box.computed_font = computed_font
+                current_line_boxes.append((word_box, word_w, word_h))
 
             current_line_width += word_w
-            current_line_boxes.append((word_box, word_w, word_box.h))
             current_line_ends_with_space = False
+
+        _flush_run()
 
     return current_y, current_line_width, current_line_ends_with_space, line_x, line_w
 

@@ -23,6 +23,24 @@ _TARGET_TEXT_RE = re.compile(r"target-text\(([^)]+)\)")
 _LEADER_RE = re.compile(r"leader\(([^)]*)\)")
 
 
+def _emit_text(
+    pdf: fpdf.FPDF,
+    x: float,
+    local_y: float,
+    baseline_y: float,
+    w: float,
+    h: float,
+    text: str,
+) -> None:
+    """Emit text via fast ``pdf.text()`` with ``pdf.cell()`` fallback for mocks."""
+    pdf_text = getattr(pdf, "text", None)
+    if pdf_text is not None:
+        pdf_text(x, baseline_y, text)
+    else:
+        pdf.set_xy(x, local_y)
+        pdf.cell(w=w, h=h, text=text, align="L")
+
+
 def draw_text(
     pdf: fpdf.FPDF,
     box: TextBox,
@@ -109,14 +127,10 @@ def draw_text(
         pdf.set_draw_color(0, 0, 0)
         return
 
-    pdf.set_xy(content_x, local_y)
     if box.computed_font:
         family, fpdf_style, size = box.computed_font
     else:
         family, fpdf_style, size = parse_font(style)
-
-    # IFC pre-calculates absolute x/y coordinates after alignment shifts
-    fpdf_align = "L"
 
     pdf.set_text_color(r, g, b)
     metrics = FontMetrics.get_instance()
@@ -126,12 +140,19 @@ def draw_text(
     # ``a::after { float: right; }``) align flush to the page content right edge.
     if style.get("float", "none").strip().lower() == "right":
         content_right = getattr(pdf, "_patra_content_right", pdf.w - content_x)
-        text_w = pdf.get_string_width(text_content)
-        pdf.set_xy(max(content_x, content_right - text_w), local_y)
-        pdf.cell(w=text_w, h=box.h, text=text_content, align="R")
+        text_w = metrics.get_text_width(text_content, family, size, fpdf_style)
+        baseline_y = local_y + 0.5 * box.h + 0.3 * size
+        _emit_text(
+            pdf,
+            max(content_x, content_right - text_w),
+            local_y,
+            baseline_y,
+            text_w,
+            box.h,
+            text_content,
+        )
         return
 
-    draw_w = box.w
     if "leader(" in text_content:
         leader_match = _LEADER_RE.search(text_content)
         if leader_match:
@@ -142,26 +163,34 @@ def draw_text(
             content_right = getattr(pdf, "_patra_content_right", pdf.w - content_x)
             avail_w = max(box.w, content_right - content_x)
 
-            left_w = pdf.get_string_width(left_part)
-            right_w = pdf.get_string_width(right_part)
-            pad_w = pdf.get_string_width(" ")
+            left_w = metrics.get_text_width(left_part, family, size, fpdf_style)
+            right_w = metrics.get_text_width(right_part, family, size, fpdf_style)
+            pad_w = metrics.get_text_width(" ", family, size, fpdf_style)
             glyph_unit = leader_glyph + " "
-            unit_w = pdf.get_string_width(glyph_unit)
+            unit_w = metrics.get_text_width(glyph_unit, family, size, fpdf_style)
             if unit_w <= 0:
                 glyph_unit = "."
-                unit_w = max(1.0, pdf.get_string_width("."))
+                unit_w = max(1.0, metrics.get_text_width(".", family, size, fpdf_style))
 
             gap_w = avail_w - left_w - right_w - (2.0 * pad_w)
             repeat_n = max(1, int(gap_w / unit_w)) if gap_w > 0 else 1
             dots = (glyph_unit * repeat_n).rstrip()
 
             # Draw left label, leader dots, and right-aligned page number
-            pdf.set_xy(content_x, local_y)
-            pdf.cell(w=left_w + pad_w, h=box.h, text=left_part, align="L")
-            pdf.set_xy(content_x + left_w + pad_w, local_y)
-            pdf.cell(w=max(0.0, gap_w), h=box.h, text=dots, align="C")
-            pdf.set_xy(content_x + avail_w - right_w, local_y)
-            pdf.cell(w=right_w, h=box.h, text=right_part, align="R")
+            baseline_y = local_y + 0.5 * box.h + 0.3 * size
+            dots_w = metrics.get_text_width(dots, family, size, fpdf_style)
+            dots_x = content_x + left_w + pad_w + max(0.0, (gap_w - dots_w) / 2.0)
+            _emit_text(pdf, content_x, local_y, baseline_y, left_w, box.h, left_part)
+            _emit_text(pdf, dots_x, local_y, baseline_y, dots_w, box.h, dots)
+            _emit_text(
+                pdf,
+                content_x + avail_w - right_w,
+                local_y,
+                baseline_y,
+                right_w,
+                box.h,
+                right_part,
+            )
             return
 
     ls_str = style.get("letter-spacing", "normal").strip().lower()
@@ -172,6 +201,7 @@ def draw_text(
             letter_spacing = parsed_ls
 
     variant = style.get("font-variant", "normal").lower()
+    baseline_y = local_y + 0.5 * box.h + 0.3 * size
 
     if letter_spacing != 0 or variant == "small-caps":
         current_x = content_x
@@ -183,13 +213,17 @@ def draw_text(
             char_to_draw = char.upper() if is_small else char
 
             metrics.set_font_safe(pdf, family, draw_size, fpdf_style)
-            c_w = pdf.get_string_width(char_to_draw) + letter_spacing
-
-            pdf.set_xy(current_x, local_y)
-            pdf.cell(w=c_w, h=box.h, text=char_to_draw)
+            c_w = (
+                metrics.get_text_width(char_to_draw, family, draw_size, fpdf_style)
+                + letter_spacing
+            )
+            _emit_text(pdf, current_x, local_y, baseline_y, c_w, box.h, char_to_draw)
             current_x += c_w
     else:
-        pdf.cell(w=draw_w, h=box.h, text=text_content, align=fpdf_align)
+        # Fast direct text emission: matches fpdf.cell()'s exact baseline
+        # (local_y + 0.5*h + 0.3*font_size) without graphics_state copying or
+        # redundant string-width re-measurement.
+        _emit_text(pdf, content_x, local_y, baseline_y, box.w, box.h, text_content)
 
     decoration = style.get("text-decoration", "none").strip().lower()
     if decoration not in ("none", ""):
