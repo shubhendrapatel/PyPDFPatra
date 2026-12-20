@@ -40,67 +40,90 @@ def _margin_box_height(box: Box) -> float:
     )
 
 
+# Precomputed float margin-box geometry: (top, bottom, left, right, float_mode)
+FloatRectEntry = tuple[float, float, float, float, str]
+
+
 class FloatManager:
     """Tracks active floats within a single Block Formatting Context (BFC)."""
 
-    __slots__ = ("floats",)
+    __slots__ = (
+        "floats",
+        "_entries",
+        "_max_bottom",
+        "_max_left_bottom",
+        "_max_right_bottom",
+    )
 
     def __init__(self) -> None:
         self.floats: list[Box] = []
+        self._entries: list[FloatRectEntry] = []
+        self._max_bottom: float = 0.0
+        self._max_left_bottom: float = 0.0
+        self._max_right_bottom: float = 0.0
 
     def add_float(self, box: Box) -> None:
-        """Register a laid-out floating box in this BFC."""
+        """Register a laid-out floating box and cache its margin-box bounds."""
         self.floats.append(box)
+
+        # Precompute margin-box bounds once so per-line queries avoid getattr().
+        total_width = _margin_box_width(box)
+        total_height = _margin_box_height(box)
+        float_top = box.y
+        float_bottom = float_top + total_height
+        float_left = box.x
+        float_right = float_left + total_width
+        mode = getattr(box, "float_mode", "none")
+
+        self._entries.append((float_top, float_bottom, float_left, float_right, mode))
+
+        if float_bottom > self._max_bottom:
+            self._max_bottom = float_bottom
+
+        # Track clearance high-water marks per side for O(1) clear: left/right/both.
+        clear_bottom = (
+            box.y
+            + box.h
+            + getattr(box, "padding_bottom", 0.0)
+            + getattr(box, "border_bottom", 0.0)
+            + getattr(box, "margin_bottom", 0.0)
+        )
+        if mode == "left" and clear_bottom > self._max_left_bottom:
+            self._max_left_bottom = clear_bottom
+        elif mode == "right" and clear_bottom > self._max_right_bottom:
+            self._max_right_bottom = clear_bottom
 
     def get_clearance_y(self, clear_mode: str) -> float:
         """Return the minimum Y coordinate needed to clear matching active floats."""
-        if clear_mode == "none":
-            return 0.0
-
-        max_y = 0.0
-
-        for f in self.floats:
-            # Bottom edge of the float's margin box (f.y is content-box top)
-            float_bottom = (
-                f.y
-                + f.h
-                + getattr(f, "padding_bottom", 0.0)
-                + getattr(f, "border_bottom", 0.0)
-                + getattr(f, "margin_bottom", 0.0)
-            )
-
-            mode = getattr(f, "float_mode", "none")
-            if clear_mode == "both":
-                max_y = max(max_y, float_bottom)
-            elif clear_mode == "left" and mode == "left":
-                max_y = max(max_y, float_bottom)
-            elif clear_mode == "right" and mode == "right":
-                max_y = max(max_y, float_bottom)
-
-        return max_y
+        if clear_mode == "both":
+            return max(self._max_left_bottom, self._max_right_bottom)
+        if clear_mode == "left":
+            return self._max_left_bottom
+        if clear_mode == "right":
+            return self._max_right_bottom
+        return 0.0
 
     def get_line_geometry(
         self, y: float, h: float, cb_x: float, cb_w: float
     ) -> tuple[float, float]:
         """Return ``(line_x, line_w)`` avoiding floats overlapping ``[y, y + h]``."""
+        entries = self._entries
+
+        # Fast O(1) exit when no floats exist or current line is below all floats.
+        if not entries or y >= self._max_bottom:
+            return cb_x, cb_w
+
         line_left = cb_x
         line_right = cb_x + cb_w
+        line_bottom = y + h
 
-        for f in self.floats:
-            f_total_w = _margin_box_width(f)
-            f_total_h = _margin_box_height(f)
-
-            f_top = f.y
-            f_bottom = f.y + f_total_h
-
-            # Skip floats that do not overlap the line's vertical band
-            if f_bottom <= y or f_top >= y + h:
+        for float_top, float_bottom, float_left, float_right, mode in entries:
+            if float_bottom <= y or float_top >= line_bottom:
                 continue
 
-            mode = getattr(f, "float_mode", "none")
-            if mode == "left":
-                line_left = max(line_left, f.x + f_total_w)
-            elif mode == "right":
-                line_right = min(line_right, f.x)
+            if mode == "left" and float_right > line_left:
+                line_left = float_right
+            elif mode == "right" and float_left < line_right:
+                line_right = float_left
 
         return line_left, max(0.0, line_right - line_left)

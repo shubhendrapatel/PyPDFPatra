@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 
 import fpdf
+from fpdf.fonts import escape_parens
 
 from pypdfpatra.colors import parse_color
 from pypdfpatra.defaults import SMALL_CAPS_RATIO
@@ -17,10 +18,62 @@ from pypdfpatra.engine.font_metrics import FontMetrics, parse_font
 from pypdfpatra.engine.styling.utils import parse_css_length
 from pypdfpatra.engine.tree import TextBox
 
-DEFAULT_RGB = (0, 0, 0)
+DEFAULT_RGB: tuple[int, int, int] = (0, 0, 0)
+RGB_CHANNEL_MAX: float = 255.0
+MAX_CACHED_TEXT_RUN_LENGTH: int = 48
+MAX_ENCODED_TEXT_CACHE_ENTRIES: int = 32_768
+
 _TARGET_COUNTER_RE = re.compile(r"target-counter\(([^,]+),\s*([^)]+)\)")
 _TARGET_TEXT_RE = re.compile(r"target-text\(([^)]+)\)")
 _LEADER_RE = re.compile(r"leader\(([^)]*)\)")
+
+
+class _TTFCharTable(dict):
+    """Per-font ``str.translate`` table mapping codepoint -> escaped UTF-16BE bytes.
+
+    Calls ``font_obj.subset.pick(uni)`` on first sight of each unique character so
+    ``fpdf2`` TTF glyph subsetting remains byte-identical to ``TTFFont.encode_text()``,
+    while encoding all subsequent text runs in C via ``str.translate()``.
+    """
+
+    __slots__ = ("_pick",)
+
+    def __init__(self, subset: object) -> None:
+        super().__init__()
+        self._pick = subset.pick
+
+    def __missing__(self, uni: int) -> str:
+        mapped = self._pick(uni)
+        if mapped is None:
+            escaped_bytes = ""
+        else:
+            utf16_bytes = chr(mapped).encode("utf-16-be").decode("latin-1")
+            escaped_bytes = escape_parens(utf16_bytes)
+
+        self[uni] = escaped_bytes
+        return escaped_bytes
+
+
+def _create_font_encode_cache(
+    pdf: fpdf.FPDF,
+    font_obj: object,
+) -> tuple[_TTFCharTable | None, dict[str, str]]:
+    """Build a ``(char_translation_table, encoded_word_cache)`` pair for ``font_obj``.
+
+    Note: ``pdf.text_shaping`` is checked instead of
+    ``font_obj.perform_harfbuzz_shaping`` because the latter is a truthy bound
+    method on ``fpdf2``'s ``TTFFont``.
+    """
+    can_use_fast_ttf_table = (
+        getattr(font_obj, "type", "") == "TTF"
+        and not getattr(font_obj, "is_symbol", False)
+        and not getattr(font_obj, "color_font", False)
+        and not getattr(pdf, "text_shaping", None)
+        and hasattr(font_obj, "subset")
+    )
+    char_table = _TTFCharTable(font_obj.subset) if can_use_fast_ttf_table else None
+    word_cache: dict[str, str] = {}
+    return char_table, word_cache
 
 
 class PageTextBatch:
@@ -28,7 +81,7 @@ class PageTextBatch:
 
     Reduces ``fpdf2`` per-call overhead (decorators, ``normalize_text``,
     repeated ``q ... Q`` color wrappers, and per-line ``BT ... ET`` framing)
-    while still calling ``font.encode_text()`` so TTF glyph subsetting stays intact.
+    while preserving exact TTF glyph subsetting.
     """
 
     __slots__ = ("ops",)
@@ -47,58 +100,98 @@ class PageTextBatch:
         font_size_pt: float,
         rgb: tuple[int, int, int],
     ) -> None:
+        """Queue a single positioned text run for batched page stream emission."""
         self.ops.append((x, baseline_y, text, font_obj, font_size_pt, rgb))
 
     def flush(self, pdf: fpdf.FPDF) -> None:
+        """Emit all queued text runs into ``pdf`` as one ``BT ... ET`` stream block."""
         ops = self.ops
         if not ops:
             return
-        k = pdf.k
-        h = pdf.h
+
+        scale_k = pdf.k
+        page_height = pdf.h
+
+        # Persist per-font translation and encoded-word caches across pages on pdf.
+        encode_caches = getattr(pdf, "_patra_encode_caches", None)
+        if encode_caches is None:
+            encode_caches = {}
+            pdf._patra_encode_caches = encode_caches
+
         out: list[str] = ["BT"]
         cur_font_key: tuple[int, float] | None = None
+        cur_font_id: int = -1
+        cur_char_tbl: _TTFCharTable | None = None
+        cur_word_cache: dict[str, str] = {}
         cur_rgb: tuple[int, int, int] | None = None
-        last_ux = 0.0
-        last_uy = 0.0
-        first = True
+        last_ux: float = 0.0
+        last_uy: float = 0.0
+        is_first_op: bool = True
 
         for x, baseline_y, text, font_obj, font_size_pt, rgb in ops:
+            # 1. Emit fill-color operator only when RGB changes.
             if rgb != cur_rgb:
                 r, g, b = rgb
                 if r == g == b:
-                    out.append(f"{r / 255.0:.3f} g")
+                    out.append(f"{r / RGB_CHANNEL_MAX:.3f} g")
                 else:
-                    out.append(f"{r / 255.0:.3f} {g / 255.0:.3f} {b / 255.0:.3f} rg")
+                    out.append(
+                        f"{r / RGB_CHANNEL_MAX:.3f} "
+                        f"{g / RGB_CHANNEL_MAX:.3f} "
+                        f"{b / RGB_CHANNEL_MAX:.3f} rg"
+                    )
                 cur_rgb = rgb
 
-            fkey = (font_obj.i, font_size_pt)
-            if fkey != cur_font_key:
-                # Register the font resource on this page (required by fpdf2
-                # for PDF /Resources dict) and emit Tf inside our single BT block.
+            # 2. Register page font resource and emit Tf only when font or size changes.
+            font_id = font_obj.i
+            font_key = (font_id, font_size_pt)
+            if font_key != cur_font_key:
                 pdf._set_font_for_page(font_obj, font_size_pt)
-                out.append(f"/F{font_obj.i} {font_size_pt:.2f} Tf")
-                cur_font_key = fkey
+                out.append(f"/F{font_id} {font_size_pt:.2f} Tf")
+                cur_font_key = font_key
 
-            ux = round(x * k, 2)
-            uy = round((h - baseline_y) * k, 2)
-            if first:
+                if font_id != cur_font_id:
+                    cur_font_id = font_id
+                    cache_entry = encode_caches.get(font_id)
+                    if cache_entry is None:
+                        cache_entry = _create_font_encode_cache(pdf, font_obj)
+                        encode_caches[font_id] = cache_entry
+                    cur_char_tbl, cur_word_cache = cache_entry
+
+            # 3. Emit absolute Td for the first run, then relative Td deltas.
+            ux = round(x * scale_k, 2)
+            uy = round((page_height - baseline_y) * scale_k, 2)
+            if is_first_op:
                 out.append(f"{ux:.2f} {uy:.2f} Td")
-                first = False
+                is_first_op = False
             else:
                 dx = ux - last_ux
                 dy = uy - last_uy
                 out.append(f"{dx:.2f} {dy:.2f} Td")
+
             last_ux = ux
             last_uy = uy
 
-            # fpdf2's encode_text() already returns the complete "(...) Tj" op.
-            encoded = font_obj.encode_text(text)
+            # 4. Encode via word cache, C str.translate table, or fpdf2 fallback.
+            encoded = cur_word_cache.get(text)
+            if encoded is None:
+                if cur_char_tbl is not None:
+                    encoded = f"({text.translate(cur_char_tbl)}) Tj"
+                else:
+                    encoded = font_obj.encode_text(text)
+
+                if len(text) <= MAX_CACHED_TEXT_RUN_LENGTH:
+                    if len(cur_word_cache) >= MAX_ENCODED_TEXT_CACHE_ENTRIES:
+                        cur_word_cache.clear()
+                    cur_word_cache[text] = encoded
+
             out.append(encoded)
 
         out.append("ET")
         pdf._out(" ".join(out))
         ops.clear()
-        # Keep fpdf2's internal color/font flags conservative after raw stream output
+
+        # Keep fpdf2's internal font flag conservative after raw stream emission.
         pdf.current_font_is_set_on_page = False
 
 

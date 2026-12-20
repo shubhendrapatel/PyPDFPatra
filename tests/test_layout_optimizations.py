@@ -86,3 +86,46 @@ def test_lean_cython_box_hierarchy_footprint():
     assert tb.children is None
     assert sys.getsizeof(tb) < sys.getsizeof(bb)
     assert sys.getsizeof(lb) < sys.getsizeof(bb)
+
+
+def test_ttf_word_unit_cache_and_char_translation_match_fpdf():
+    import os
+
+    import fpdf
+
+    from pypdfpatra.engine.context import DocumentContext
+    from pypdfpatra.rendering.text import _TTFCharTable
+
+    ttf_path = os.path.join(
+        os.path.dirname(__file__),
+        "..",
+        "example",
+        "weasyprint-samples-main",
+        "book",
+        "fonts",
+        "SourceSerifPro-Regular.ttf",
+    )
+
+    # Arrange
+    with DocumentContext() as ctx:
+        fm = ctx.font_metrics
+        fm.register_font("TestSerif", "", ttf_path)
+
+        # Act: direct word unit cache must be active (not disabled by bound method)
+        unit_cache = fm.get_word_unit_cache("TestSerif", "")
+        assert unit_cache is not None
+        assert unit_cache._is_ttf is True
+
+        sample = "Hello, “World” — (test) \\escape\\ 123!"
+        fast_w = unit_cache[sample] * (12.0 * 0.001)
+        fm.set_font_safe(fm._pdf, "TestSerif", 12.0, "")
+        ref_w = fm._pdf.get_string_width(sample)
+        assert abs(fast_w - ref_w) < 1e-6
+
+    # Verify _TTFCharTable produces byte-identical PDF literal strings to fpdf2
+    pdf = fpdf.FPDF()
+    pdf.add_font("TestSerif", fname=ttf_path)
+    pdf.set_font("TestSerif", size=12)
+    tbl = _TTFCharTable(pdf.current_font.subset)
+    assert f"({sample.translate(tbl)}) Tj" == pdf.current_font.encode_text(sample)
+

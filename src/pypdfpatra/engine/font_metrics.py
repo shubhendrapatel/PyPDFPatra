@@ -1,4 +1,14 @@
+"""
+pypdfpatra.engine.font_metrics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Font parsing, thread/document-isolated ``fpdf2`` font registration, and fast
+glyph-advance width measurement for the Inline Formatting Context (IFC).
+"""
+
+from __future__ import annotations
+
 import threading
+from collections.abc import Callable
 
 import fpdf
 
@@ -11,6 +21,12 @@ from pypdfpatra.defaults import (
 )
 from pypdfpatra.engine.context import get_current_context
 from pypdfpatra.engine.styling.utils import parse_font_size
+
+# Font glyph advance tables store widths in 1/1000 em units.
+GLYPH_UNIT_SCALE: float = 0.001
+REFERENCE_PROBE_FONT_SIZE: float = 10.0
+REFERENCE_PROBE_UNIT_MULTIPLIER: float = 100.0
+MAX_WORD_WIDTH_CACHE_ENTRIES: int = 65_536
 
 _thread_local = threading.local()
 
@@ -56,6 +72,84 @@ def parse_font(
     return family, fpdf_style, size
 
 
+class _CharWidthTable(dict):
+    """Lazy ``char -> unscaled glyph advance width`` lookup table for TTF fonts.
+
+    Avoids calling ``ord(ch)`` repeatedly across millions of characters by
+    resolving each unique single-character string once via ``__missing__``.
+    """
+
+    __slots__ = ("_cw",)
+
+    def __init__(self, cw: dict) -> None:
+        super().__init__()
+        self._cw = cw
+
+    def __missing__(self, ch: str) -> float:
+        width_units = float(self._cw[ord(ch)])
+        self[ch] = width_units
+        return width_units
+
+
+class _WordUnitCache(dict):
+    """Per-``(family, style)`` ``word -> unscaled glyph units`` cache.
+
+    Lets hot word-wrap loops compute ``cache[word] * (font_size * 0.001)`` via a
+    single ``BINARY_SUBSCR`` C dict lookup on cache hits, avoiding per-word
+    method calls, 3-tuple key allocations, and repeated ``ord()`` loops.
+    """
+
+    __slots__ = ("_char_cw", "_is_ttf", "_fallback")
+
+    def __init__(
+        self,
+        cw: dict,
+        is_ttf: bool,
+        fallback: Callable[[str], float],
+    ) -> None:
+        super().__init__()
+        self._char_cw = _CharWidthTable(cw) if is_ttf else cw
+        self._is_ttf = is_ttf
+        self._fallback = fallback
+
+    def __missing__(self, text: str) -> float:
+        if not text:
+            self[text] = 0.0
+            return 0.0
+
+        # Bound memory growth on pathological documents with unique tokens.
+        if len(self) >= MAX_WORD_WIDTH_CACHE_ENTRIES:
+            self.clear()
+
+        # Fast path 1: TrueType font character-width table (supports full Unicode).
+        if self._is_ttf:
+            char_cw = self._char_cw
+            units = 0.0
+            for ch in text:
+                units += char_cw[ch]
+
+            self[text] = units
+            return units
+
+        # Fast path 2: PDF core font (Helvetica/Times/Courier) with ASCII text.
+        if text.isascii():
+            try:
+                cw = self._char_cw
+                units = 0.0
+                for ch in text:
+                    units += cw[ch]
+
+                self[text] = units
+                return units
+            except KeyError:
+                pass
+
+        # Fallback to fpdf2 (enforces latin-1 encoding checks on non-ASCII core fonts).
+        units = self._fallback(text)
+        self[text] = units
+        return units
+
+
 class FontMetrics:
     """
     Measures text width accurately for the Inline Formatting Context (IFC).
@@ -74,9 +168,11 @@ class FontMetrics:
         self._width_cache: dict[tuple[str, str, str], float] = {}
         # Fast-path glyph advance-width tables: (family, style) -> (cw, is_ttf) | None
         self._font_cw_cache: dict[tuple[str, str], tuple[dict, bool] | None] = {}
+        # Direct per-(family, style) word -> unscaled units dict caches
+        self._word_unit_caches: dict[tuple[str, str], _WordUnitCache | None] = {}
 
     @classmethod
-    def get_instance(cls) -> "FontMetrics":
+    def get_instance(cls) -> FontMetrics:
         ctx = get_current_context()
         if ctx is not None:
             return ctx.font_metrics
@@ -100,6 +196,8 @@ class FontMetrics:
             # Invalidate any previously cached fallback entry for this family
             self._font_cw_cache.pop((family, style), None)
             self._font_cw_cache.pop((family, ""), None)
+            self._word_unit_caches.pop((family, style), None)
+            self._word_unit_caches.pop((family, ""), None)
 
     def set_font_safe(
         self,
@@ -151,19 +249,58 @@ class FontMetrics:
         if fkey in self._font_cw_cache:
             return self._font_cw_cache[fkey]
 
-        self.set_font_safe(self._pdf, font_family, 10.0, font_style)
+        self.set_font_safe(
+            self._pdf, font_family, REFERENCE_PROBE_FONT_SIZE, font_style
+        )
         font_obj = self._pdf.current_font
+
+        # Note: check ``self._pdf.text_shaping`` rather than
+        # ``font_obj.perform_harfbuzz_shaping`` (a truthy bound method on TTFFont).
         if (
             font_obj is not None
             and not getattr(font_obj, "is_symbol", False)
-            and not getattr(font_obj, "perform_harfbuzz_shaping", False)
+            and not getattr(self._pdf, "text_shaping", None)
             and hasattr(font_obj, "cw")
         ):
             entry = (font_obj.cw, getattr(font_obj, "type", "") == "TTF")
         else:
             entry = None
+
         self._font_cw_cache[fkey] = entry
         return entry
+
+    def _measure_fallback_units(
+        self, text: str, font_family: str, font_style: str
+    ) -> float:
+        """Measure unscaled 1000-unit width via ``fpdf2`` (validates encoding)."""
+        self.set_font_safe(
+            self._pdf, font_family, REFERENCE_PROBE_FONT_SIZE, font_style
+        )
+        return self._pdf.get_string_width(text) * REFERENCE_PROBE_UNIT_MULTIPLIER
+
+    def get_word_unit_cache(
+        self,
+        font_family: str = DEFAULT_FONT_FAMILY,
+        font_style: str = "",
+    ) -> _WordUnitCache | None:
+        """Return direct ``word -> unscaled units`` cache for ``(family, style)``."""
+        fkey = (font_family, font_style)
+        if fkey in self._word_unit_caches:
+            return self._word_unit_caches[fkey]
+
+        cw_entry = self._resolve_cw_table(font_family, font_style)
+        if cw_entry is None:
+            self._word_unit_caches[fkey] = None
+            return None
+
+        cw, is_ttf = cw_entry
+        cache = _WordUnitCache(
+            cw,
+            is_ttf,
+            lambda token: self._measure_fallback_units(token, font_family, font_style),
+        )
+        self._word_unit_caches[fkey] = cache
+        return cache
 
     def get_text_width(
         self,
@@ -172,44 +309,29 @@ class FontMetrics:
         font_size: float = DEFAULT_FONT_SIZE,
         font_style: str = "",
     ) -> float:
-        """
-        Returns the width of the given string in points.
-        """
+        """Return the rendered advance width of ``text`` in PDF points."""
         if not text:
             return 0.0
 
+        unit_cache = self.get_word_unit_cache(font_family, font_style)
+        if unit_cache is not None:
+            return unit_cache[text] * (font_size * GLYPH_UNIT_SCALE)
+
+        # Fallback path for symbol fonts or active HarfBuzz text shaping.
         key = (text, font_family, font_style)
         units = self._width_cache.get(key)
         if units is not None:
-            return units * font_size * 0.001
+            return units * font_size * GLYPH_UNIT_SCALE
 
-        cw_entry = self._resolve_cw_table(font_family, font_style)
-        if cw_entry is not None:
-            cw, is_ttf = cw_entry
-            if is_ttf:
-                units = float(sum(cw[ord(c)] for c in text))
-                if len(self._width_cache) >= 65536:
-                    self._width_cache.clear()
-                self._width_cache[key] = units
-                return units * font_size * 0.001
-            if text.isascii():
-                try:
-                    units = float(sum(cw[c] for c in text))
-                    if len(self._width_cache) >= 65536:
-                        self._width_cache.clear()
-                    self._width_cache[key] = units
-                    return units * font_size * 0.001
-                except KeyError:
-                    pass
-
-        # Fallback to fpdf2 for symbol fonts, shaping, and core-font checks
         self.set_font_safe(self._pdf, font_family, font_size, font_style)
-        w = self._pdf.get_string_width(text)
+        width_pt = self._pdf.get_string_width(text)
+
         if font_size > 0:
-            if len(self._width_cache) >= 65536:
+            if len(self._width_cache) >= MAX_WORD_WIDTH_CACHE_ENTRIES:
                 self._width_cache.clear()
-            self._width_cache[key] = w / (font_size * 0.001)
-        return w
+            self._width_cache[key] = width_pt / (font_size * GLYPH_UNIT_SCALE)
+
+        return width_pt
 
     def get_line_height(
         self,

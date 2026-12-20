@@ -52,6 +52,18 @@ from pypdfpatra.engine.tree import (
 
 __all__ = ["PageBox", "paginate_box_tree"]
 
+# Tiny epsilon subtracted from border-box bottom so boxes ending right on a
+# page boundary do not falsely spill onto the following page.
+PAGE_BOUNDARY_EPSILON: float = 0.01
+
+# Floating-point tolerance when checking whether an in-flow leaf stays within
+# resolved @page top/bottom margins.
+LEAF_MARGIN_TOLERANCE: float = 0.5
+
+# Minimum child count on a multi-page container before pre-indexing children
+# by intersecting page number.
+MIN_CHILDREN_FOR_PAGE_BUCKETS: int = 4
+
 
 # ---------------------------------------------------------------------------
 # PageBox Model
@@ -297,15 +309,43 @@ def _box_virtual_bounds(box: Box) -> tuple[float, float]:
     return by_top, by_bottom
 
 
+def _build_child_page_buckets(
+    active_children: list[tuple[Box, int, int]],
+) -> dict[int, list[Box]]:
+    """Index container children by every ``page_index`` their subtree spans."""
+    by_page: dict[int, list[Box]] = {}
+
+    for child, child_min, child_max in active_children:
+        if child_min == child_max:
+            bucket = by_page.get(child_min)
+            if bucket is None:
+                by_page[child_min] = [child]
+            else:
+                bucket.append(child)
+        else:
+            for page_idx in range(child_min, child_max + 1):
+                bucket = by_page.get(page_idx)
+                if bucket is None:
+                    by_page[page_idx] = [child]
+                else:
+                    bucket.append(child)
+
+    return by_page
+
+
 def _collect_fixed_and_ranges(
     box: Box,
     page_tracker: PageGeometryTracker,
     ranges: dict[int, tuple[int, int, int, int]],
     fixed_boxes: list[Box],
+    child_buckets: dict[int, dict[int, list[Box]]] | None = None,
 ) -> tuple[int, int] | None:
     """Single-pass scan collecting ``position: fixed`` boxes and per-box page ranges.
 
     ``ranges[id(box)]`` stores ``(own_start, own_end, subtree_min, subtree_max)``.
+    For multi-page containers with many children, ``child_buckets[id(box)]`` maps
+    each ``page_index`` to only the children intersecting that page so
+    ``_fragment_box_for_page`` runs in ``O(boxes)`` instead of ``O(pages * boxes)``.
     Returns ``(subtree_min, subtree_max)`` for non-fixed boxes, or ``None`` if fixed.
     """
     if box is None:
@@ -317,9 +357,7 @@ def _collect_fixed_and_ranges(
 
     by_top, by_bottom = _box_virtual_bounds(box)
     own_start = page_tracker.page_for_y(max(0.0, by_top)).page_index
-    # Subtract a tiny epsilon from by_bottom so a box ending exactly on a page
-    # boundary does not falsely spill onto the following page.
-    end_probe = by_bottom - 0.01 if by_bottom > by_top else by_top
+    end_probe = by_bottom - PAGE_BOUNDARY_EPSILON if by_bottom > by_top else by_top
     own_end = page_tracker.page_for_y(max(0.0, end_probe)).page_index
     if own_end < own_start:
         own_end = own_start
@@ -329,16 +367,31 @@ def _collect_fixed_and_ranges(
 
     children = box.children
     if children:
+        should_index_children = (
+            child_buckets is not None and len(children) > MIN_CHILDREN_FOR_PAGE_BUCKETS
+        )
+        active_children: list[tuple[Box, int, int]] | None = (
+            [] if should_index_children else None
+        )
+
         for child in children:
             child_range = _collect_fixed_and_ranges(
-                child, page_tracker, ranges, fixed_boxes
+                child, page_tracker, ranges, fixed_boxes, child_buckets
             )
-            if child_range is not None:
-                c_min, c_max = child_range
-                if c_min < sub_min:
-                    sub_min = c_min
-                if c_max > sub_max:
-                    sub_max = c_max
+            if child_range is None:
+                continue
+
+            c_min, c_max = child_range
+            if c_min < sub_min:
+                sub_min = c_min
+            if c_max > sub_max:
+                sub_max = c_max
+
+            if active_children is not None:
+                active_children.append((child, c_min, c_max))
+
+        if active_children and sub_max > sub_min and child_buckets is not None:
+            child_buckets[id(box)] = _build_child_page_buckets(active_children)
 
     ranges[id(box)] = (own_start, own_end, sub_min, sub_max)
     return sub_min, sub_max
@@ -362,9 +415,10 @@ def _localize_subtree_in_place(
         return None
 
     is_oof = out_of_flow or (is_styled and box.position == "absolute")
+    b_type = box.box_type
 
     # Record localized inline backgrounds before mutating y.
-    if box.box_type == BOX_TYPE_TEXT:
+    if b_type == BOX_TYPE_TEXT:
         _record_inline_bg_for_page(box, page_spec, page_box)
 
     box.y -= page_spec.virtual_y_start
@@ -372,22 +426,35 @@ def _localize_subtree_in_place(
     # Leaf clipping guard: in-flow leaves stay inside page margins (with 0.5pt
     # floating-point tolerance); out-of-flow (position: absolute) descendants
     # are never clipped against page margins.
-    if box.box_type in (BOX_TYPE_TEXT, BOX_TYPE_IMAGE, BOX_TYPE_MARKER):
+    if b_type in (BOX_TYPE_TEXT, BOX_TYPE_IMAGE, BOX_TYPE_MARKER):
         if not is_oof:
             mt = page_spec.margin_top
             mb_limit = page_spec.height - page_spec.margin_bottom
-            if box.y < mt - 0.5 or box.y + box.h > mb_limit + 0.5:
+            if (
+                box.y < mt - LEAF_MARGIN_TOLERANCE
+                or box.y + box.h > mb_limit + LEAF_MARGIN_TOLERANCE
+            ):
                 return None
         return box
 
+    # Compact children in-place only when a descendant is clipped out, avoiding
+    # allocating a fresh list for every unchanged container and LineBox.
     children = box.children
     if children:
-        new_children: list[Box] = []
+        write_idx = 0
+        dropped = False
+
         for child in children:
             localized = _localize_subtree_in_place(child, page_spec, page_box, is_oof)
             if localized is not None:
-                new_children.append(localized)
-        box.children = new_children
+                if dropped:
+                    children[write_idx] = localized
+                write_idx += 1
+            else:
+                dropped = True
+
+        if dropped:
+            del children[write_idx:]
 
     return box
 
@@ -399,12 +466,14 @@ def _fragment_box_for_page(
     ranges: dict[int, tuple[int, int, int, int]],
     thead_templates: dict[int, tuple[float, list[Box]]],
     out_of_flow: bool = False,
+    child_buckets: dict[int, dict[int, list[Box]]] | None = None,
 ) -> Box | None:
     """Return the page-local fragment of ``box`` for ``page_spec``, or ``None``."""
     if box is None:
         return None
 
-    entry = ranges.get(id(box))
+    box_id = id(box)
+    entry = ranges.get(box_id)
     if entry is None:
         return None  # position: fixed box
 
@@ -458,12 +527,22 @@ def _fragment_box_for_page(
         frag.y = slice_top
         frag.h = max(0.0, slice_bottom - slice_top)
 
-    children = box.children
+    # Visit only children pre-bucketed onto page p when available; otherwise
+    # scan box.children directly (small containers with <= 4 children).
     frag_children: list[Box] = []
-    if children:
-        for child in children:
+    by_page = child_buckets.get(box_id) if child_buckets is not None else None
+    candidate_children = by_page.get(p) if by_page is not None else box.children
+
+    if candidate_children:
+        for child in candidate_children:
             child_frag = _fragment_box_for_page(
-                child, page_spec, page_box, ranges, thead_templates, is_oof
+                child,
+                page_spec,
+                page_box,
+                ranges,
+                thead_templates,
+                is_oof,
+                child_buckets,
             )
             if child_frag is not None:
                 frag_children.append(child_frag)
@@ -473,9 +552,9 @@ def _fragment_box_for_page(
         box.box_type == BOX_TYPE_TABLE
         and p > own_start
         and frag_children
-        and id(box) in thead_templates
+        and box_id in thead_templates
     ):
-        header_orig_y, header_clones = thead_templates[id(box)]
+        header_orig_y, header_clones = thead_templates[box_id]
         repeat_dy = page_spec.margin_top - header_orig_y
         repeated = [
             _deep_clone_shifted(row, 0.0, repeat_dy, page_spec, page_box)
@@ -606,10 +685,13 @@ def paginate_box_tree(
             )
         ]
 
-    # 1. Single-pass scan for fixed boxes and per-box page ranges.
+    # 1. Single-pass scan for fixed boxes, per-box page ranges, and child page buckets.
     ranges: dict[int, tuple[int, int, int, int]] = {}
+    child_buckets: dict[int, dict[int, list[Box]]] = {}
     fixed_boxes: list[Box] = []
-    root_range = _collect_fixed_and_ranges(root_box, tracker, ranges, fixed_boxes)
+    root_range = _collect_fixed_and_ranges(
+        root_box, tracker, ranges, fixed_boxes, child_buckets
+    )
     last_page_idx = root_range[1] if root_range is not None else 0
 
     # 2. Snapshot <thead> templates for multi-page tables before in-place shifts.
@@ -636,7 +718,13 @@ def paginate_box_tree(
             page_style=page_style,
         )
         root_frag = _fragment_box_for_page(
-            root_box, spec, page_box, ranges, thead_templates, out_of_flow=False
+            root_box,
+            spec,
+            page_box,
+            ranges,
+            thead_templates,
+            out_of_flow=False,
+            child_buckets=child_buckets,
         )
         if root_frag is not None:
             page_box.children.append(root_frag)
