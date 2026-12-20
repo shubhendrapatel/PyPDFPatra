@@ -554,6 +554,23 @@ def _localize_fixed_for_page(
 # ---------------------------------------------------------------------------
 
 
+def _page_has_leaf_content(box: Box | None) -> bool:
+    """Return True if ``box`` contains any rendered text, image, or marker leaf."""
+    if box is None:
+        return False
+    stack = [box]
+    while stack:
+        cur = stack.pop()
+        if cur.box_type in (BOX_TYPE_TEXT, BOX_TYPE_IMAGE, BOX_TYPE_MARKER):
+            if cur.box_type == BOX_TYPE_TEXT and not cur.text_content.strip():
+                continue
+            return True
+        children = cur.children
+        if children:
+            stack.extend(children)
+    return False
+
+
 def paginate_box_tree(
     root_box: Box | None,
     page_rules: list[PageRule] | None = None,
@@ -623,6 +640,12 @@ def paginate_box_tree(
         )
         if root_frag is not None:
             page_box.children.append(root_frag)
+
+        # Apply @page :blank rules to empty verso/recto pages inserted by breaks
+        if not _page_has_leaf_content(root_frag):
+            page_box.page_style = resolve_page_style(
+                rules, p_idx, spec.page_name, is_blank=True
+            )
 
         for fb, orig_page in fixed_entries:
             page_box.fixed_children.append(

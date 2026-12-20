@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING
 
 import fpdf
 
-from pypdfpatra.colors import parse_color
-from pypdfpatra.defaults import DEFAULT_COLOR, PAGE_HEIGHT
+from pypdfpatra.colors import parse_color, parse_color_optional
+from pypdfpatra.defaults import DEFAULT_COLOR, PAGE_HEIGHT, SMALL_CAPS_RATIO
 from pypdfpatra.engine.context import get_page_dimensions
 from pypdfpatra.engine.font_metrics import FontMetrics, get_line_height, parse_font
 from pypdfpatra.engine.page import PageRule, get_resolved_margins, resolve_page_style
@@ -43,11 +43,29 @@ def collect_fixed_boxes(boxes: list[Box]) -> list[Box]:
     return fixed
 
 
-def register_page_anchors(pdf: fpdf.FPDF, pages: list[PageBox]) -> dict:
-    """Register all ``id`` attributes across ``pages`` as PDF link targets.
+def _extract_box_text(box: Box) -> str:
+    """Collect plain text content inside ``box`` (used for ``target-text()``)."""
+    parts: list[str] = []
+    stack = [box]
+    while stack:
+        cur = stack.pop()
+        if cur is None:
+            continue
+        if cur.__class__.__name__ == "TextBox":
+            txt = getattr(cur, "text_content", "")
+            if txt:
+                parts.append(txt)
+        children = getattr(cur, "children", None)
+        if children:
+            stack.extend(reversed(children))
+    return " ".join(" ".join(parts).split())
 
-    Runs before pages are added to ``fpdf2`` so forward links resolve in a
-    single sequential pass without jumping between PDF pages.
+
+def register_page_anchors(pdf: fpdf.FPDF, pages: list[PageBox]) -> dict:
+    """Register all ``id`` and ``<a name>`` attributes across ``pages``.
+
+    Runs before pages are added to ``fpdf2`` so forward links and
+    ``target-counter()`` / ``target-text()`` resolve in a single pass.
     """
     anchor_map: dict = {}
 
@@ -64,12 +82,14 @@ def register_page_anchors(pdf: fpdf.FPDF, pages: list[PageBox]) -> dict:
                 if a_name and a_name not in anchor_names:
                     anchor_names.append(a_name)
 
-            for anchor_key in anchor_names:
-                if anchor_key not in anchor_map:
-                    local_y = box.y + getattr(box, "margin_top", 0.0)
-                    link_id = pdf.add_link()
-                    pdf.set_link(link_id, y=local_y, page=page_idx + 1)
-                    anchor_map[anchor_key] = (link_id, page_idx)
+            if anchor_names:
+                target_text = _extract_box_text(box)
+                for anchor_key in anchor_names:
+                    if anchor_key not in anchor_map:
+                        local_y = box.y + getattr(box, "margin_top", 0.0)
+                        link_id = pdf.add_link()
+                        pdf.set_link(link_id, y=local_y, page=page_idx + 1)
+                        anchor_map[anchor_key] = (link_id, page_idx, target_text)
 
             children = getattr(box, "children", None)
             if children:
@@ -106,19 +126,26 @@ def register_anchors(
                 if a_name and a_name not in anchor_names:
                     anchor_names.append(a_name)
 
-            for anchor_key in anchor_names:
-                if anchor_key not in anchor_map:
-                    border_box_y = (box.y + curr_dy) + getattr(box, "margin_top", 0.0)
-                    page_idx = int(border_box_y / PAGE_HEIGHT)
-                    local_y = border_box_y - (page_idx * PAGE_HEIGHT)
+            if anchor_names:
+                target_text = _extract_box_text(box)
+                for anchor_key in anchor_names:
+                    if anchor_key not in anchor_map:
+                        border_box_y = (box.y + curr_dy) + getattr(
+                            box, "margin_top", 0.0
+                        )
+                        page_idx = int(border_box_y / PAGE_HEIGHT)
+                        local_y = border_box_y - (page_idx * PAGE_HEIGHT)
 
-                    ensure_page(
-                        pdf, page_idx, page_rules=page_rules, page_names=page_names
-                    )
+                        ensure_page(
+                            pdf,
+                            page_idx,
+                            page_rules=page_rules,
+                            page_names=page_names,
+                        )
 
-                    link_id = pdf.add_link()
-                    pdf.set_link(link_id, y=local_y, page=page_idx + 1)
-                    anchor_map[anchor_key] = (link_id, page_idx)
+                        link_id = pdf.add_link()
+                        pdf.set_link(link_id, y=local_y, page=page_idx + 1)
+                        anchor_map[anchor_key] = (link_id, page_idx, target_text)
 
             if hasattr(box, "children") and box.children:
                 _collect(box.children, curr_dy)
@@ -132,7 +159,7 @@ def draw_page_decorations_for_page(pdf: fpdf.FPDF, page_box: PageBox) -> None:
     style = page_box.page_style.style if page_box.page_style else {}
     bg_color = style.get("background-color")
     if bg_color and bg_color != "transparent":
-        rgb = parse_color(bg_color)
+        rgb = parse_color_optional(bg_color)
         if rgb:
             pdf.set_fill_color(*rgb)
             pdf.rect(0, 0, page_box.width, page_box.height, style="F")
@@ -203,6 +230,21 @@ def draw_margin_boxes_for_page(
         if p in string_map:
             curr_strings.update(string_map[p])
 
+    has_top_center = bool(
+        margin_boxes.get("top-center", {}).get("content", "").strip()
+        not in ("", "none")
+    )
+    has_bottom_center = bool(
+        margin_boxes.get("bottom-center", {}).get("content", "").strip()
+        not in ("", "none")
+    )
+
+    metrics = FontMetrics.get_instance()
+    default_doc_family = None
+    reg_fonts = getattr(metrics, "_registered_fonts_data", None)
+    if reg_fonts:
+        default_doc_family = next(iter(reg_fonts.values()))["family"]
+
     for mb_name, mb_style in margin_boxes.items():
         content = mb_style.get("content", "").strip()
         if not content or content == "none":
@@ -231,29 +273,35 @@ def draw_margin_boxes_for_page(
         for q in ('"', "'", "“", "”", "‘", "’"):
             content = content.replace(q, "")
 
+        if not content.strip():
+            continue
+
         x, y, w, h = 0.0, 0.0, 0.0, 0.0
         align = mb_style.get("text-align", "center")
 
+        top_side_w = content_w / 3.0 if has_top_center else content_w / 2.0
+        bottom_side_w = content_w / 3.0 if has_bottom_center else content_w / 2.0
+
         if mb_name == "top-left":
-            x, y, w, h = ml, 0.0, content_w / 3.0, mt
+            x, y, w, h = ml, 0.0, top_side_w, mt
             align = mb_style.get("text-align", "left")
         elif mb_name == "top-center":
             x, y, w, h = ml + content_w / 3.0, 0.0, content_w / 3.0, mt
             align = mb_style.get("text-align", "center")
         elif mb_name == "top-right":
-            x, y, w, h = ml + 2.0 * content_w / 3.0, 0.0, content_w / 3.0, mt
+            x, y, w, h = ml + content_w - top_side_w, 0.0, top_side_w, mt
             align = mb_style.get("text-align", "right")
         elif mb_name == "bottom-left":
-            x, y, w, h = ml, page_box.height - mb, content_w / 3.0, mb
+            x, y, w, h = ml, page_box.height - mb, bottom_side_w, mb
             align = mb_style.get("text-align", "left")
         elif mb_name == "bottom-center":
             x, y, w, h = ml + content_w / 3.0, page_box.height - mb, content_w / 3.0, mb
             align = mb_style.get("text-align", "center")
         elif mb_name == "bottom-right":
             x, y, w, h = (
-                ml + 2.0 * content_w / 3.0,
+                ml + content_w - bottom_side_w,
                 page_box.height - mb,
-                content_w / 3.0,
+                bottom_side_w,
                 mb,
             )
             align = mb_style.get("text-align", "right")
@@ -262,13 +310,19 @@ def draw_margin_boxes_for_page(
 
         draw_background(pdf, mb_style, x, y, w, h)
 
-        family, fpdf_style, size = parse_font(mb_style)
+        effective_mb_style = mb_style
+        if "font-family" not in mb_style and default_doc_family:
+            effective_mb_style = {**mb_style, "font-family": default_doc_family}
+        if "font-size" not in effective_mb_style:
+            effective_mb_style = {**effective_mb_style, "font-size": "9pt"}
+
+        family, fpdf_style, size = parse_font(effective_mb_style)
         color_str = mb_style.get("color", DEFAULT_COLOR)
         rgb = parse_color(color_str)
         r, g, b = rgb if rgb else (0, 0, 0)
 
         pdf.set_text_color(r, g, b)
-        FontMetrics.get_instance().set_font_safe(pdf, family, size, fpdf_style)
+        metrics.set_font_safe(pdf, family, size, fpdf_style)
         line_h = get_line_height(family, size, fpdf_style)
 
         v_align = mb_style.get("vertical-align", "middle").strip().lower()
@@ -281,9 +335,45 @@ def draw_margin_boxes_for_page(
             cell_y = y + h - line_h
             cell_h = line_h
 
-        pdf.set_xy(x, cell_y)
+        variant = mb_style.get("font-variant", "normal").strip().lower()
         fpdf_align = {"left": "L", "center": "C", "right": "R"}.get(align, "C")
-        pdf.cell(w=w, h=cell_h, text=content, align=fpdf_align)
+
+        if variant == "small-caps":
+            small_size = size * SMALL_CAPS_RATIO
+            total_w = 0.0
+            char_widths: list[tuple[str, float, float]] = []
+            for ch in content:
+                is_small = ch.islower()
+                draw_sz = small_size if is_small else size
+                draw_ch = ch.upper() if is_small else ch
+                metrics.set_font_safe(pdf, family, draw_sz, fpdf_style)
+                try:
+                    cw = pdf.get_string_width(draw_ch)
+                except fpdf.errors.FPDFUnicodeEncodingException:
+                    draw_ch = draw_ch.encode("latin-1", "replace").decode("latin-1")
+                    cw = pdf.get_string_width(draw_ch)
+                char_widths.append((draw_ch, draw_sz, cw))
+                total_w += cw
+
+            if fpdf_align == "R":
+                cur_x = x + max(0.0, w - total_w)
+            elif fpdf_align == "C":
+                cur_x = x + max(0.0, (w - total_w) / 2.0)
+            else:
+                cur_x = x
+
+            for draw_ch, draw_sz, cw in char_widths:
+                metrics.set_font_safe(pdf, family, draw_sz, fpdf_style)
+                pdf.set_xy(cur_x, cell_y)
+                pdf.cell(w=cw, h=cell_h, text=draw_ch)
+                cur_x += cw
+        else:
+            pdf.set_xy(x, cell_y)
+            try:
+                pdf.cell(w=w, h=cell_h, text=content, align=fpdf_align)
+            except fpdf.errors.FPDFUnicodeEncodingException:
+                safe_content = content.encode("latin-1", "replace").decode("latin-1")
+                pdf.cell(w=w, h=cell_h, text=safe_content, align=fpdf_align)
 
     pdf.set_text_color(0, 0, 0)
 
@@ -308,7 +398,7 @@ def draw_page_decorations(
 
     bg_color = style.get("background-color")
     if bg_color and bg_color != "transparent":
-        rgb = parse_color(bg_color)
+        rgb = parse_color_optional(bg_color)
         if rgb:
             pdf.set_fill_color(*rgb)
             pdf.rect(0, 0, page_w, page_h, style="F")

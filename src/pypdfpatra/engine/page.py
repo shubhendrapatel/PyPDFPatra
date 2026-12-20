@@ -109,7 +109,10 @@ def parse_page_rule(rule: tinycss2.ast.AtRule) -> PageRule:
 
 
 def resolve_page_style(
-    page_rules: List[PageRule], page_index: int, page_name: str = "default"
+    page_rules: List[PageRule],
+    page_index: int,
+    page_name: str = "default",
+    is_blank: bool = False,
 ) -> PageRule:
     """
     Resolves the style for a specific page.
@@ -117,12 +120,8 @@ def resolve_page_style(
     """
     curr_style = PageRule()
 
-    # Sort order:
-    # 1. Base @page (empty selector)
-    # 2. Pseudo-classes (:first, :left, :right)
-    # 3. Named pages (not yet supported fully but we can match selector)
-
-    # For now, let's keep it simple:
+    # Apply matching @page rules in document order:
+    # base @page -> :first/:left/:right -> named page -> :blank
     for rule in page_rules:
         match = False
         if rule.selector == "":
@@ -130,9 +129,11 @@ def resolve_page_style(
         elif rule.selector == ":first" and page_index == 0:
             match = True
         elif rule.selector == ":left" and page_index % 2 != 0:
-            # 0 is 1st (odd), 1 is 2nd (even/left)
+            # 0 is 1st (odd/right), 1 is 2nd (even/left)
             match = True
         elif rule.selector == ":right" and page_index % 2 == 0:
+            match = True
+        elif rule.selector == ":blank" and is_blank:
             match = True
         elif rule.selector == page_name:
             # Named page match

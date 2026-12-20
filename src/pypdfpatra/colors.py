@@ -4,9 +4,18 @@ pypdfpatra.colors
 Handles CSS color parsing and standardized color names.
 """
 
+import re
 from functools import lru_cache
 
 from pypdfpatra.defaults import DEFAULT_COLOR
+
+_RGB_RE = re.compile(
+    r"^rgba?\(\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)\s*[,\s]\s*(\d+(?:\.\d+)?)"
+    r"(?:\s*[,/]\s*(\d*(?:\.\d+)?%?))?\s*\)$"
+)
+_NO_COLOR_KEYWORDS = frozenset(
+    {"transparent", "none", "initial", "unset", "revert", "inherit"}
+)
 
 NAMED_COLORS = {
     "aliceblue": (240, 248, 255),
@@ -161,37 +170,84 @@ NAMED_COLORS = {
 
 
 @lru_cache(maxsize=1024)
-def parse_color(color_str: str) -> tuple[int, int, int]:
-    """Parses a hex color string or common named color to an RGB tuple."""
-    if not color_str:
-        return (0, 0, 0)
-    color_str = color_str.strip().lower()
+def parse_color_optional(color_str: str) -> tuple[int, int, int] | None:
+    """Parse a valid CSS color into an RGB tuple, or return ``None``.
 
-    if color_str == "transparent":
+    Unlike :func:`parse_color`, unrecognized strings (such as CSS keywords
+    ``initial``/``none``/``unset`` or non-color tokens from shorthand rules)
+    return ``None`` rather than falling back to black ``(0, 0, 0)``.
+    """
+    if not color_str:
+        return None
+    normalized = color_str.strip().lower()
+
+    if normalized in _NO_COLOR_KEYWORDS:
         return None
 
-    if color_str in NAMED_COLORS:
-        return NAMED_COLORS[color_str]
+    if normalized in NAMED_COLORS:
+        return NAMED_COLORS[normalized]
 
-    if color_str.startswith("#"):
+    if normalized.startswith("#"):
         try:
-            if len(color_str) == 7:
+            if len(normalized) == 7:
                 return (
-                    int(color_str[1:3], 16),
-                    int(color_str[3:5], 16),
-                    int(color_str[5:7], 16),
+                    int(normalized[1:3], 16),
+                    int(normalized[3:5], 16),
+                    int(normalized[5:7], 16),
                 )
-            elif len(color_str) == 4:
+            if len(normalized) == 4:
                 return (
-                    int(color_str[1] * 2, 16),
-                    int(color_str[2] * 2, 16),
-                    int(color_str[3] * 2, 16),
+                    int(normalized[1] * 2, 16),
+                    int(normalized[2] * 2, 16),
+                    int(normalized[3] * 2, 16),
+                )
+            if len(normalized) == 9:
+                alpha = int(normalized[7:9], 16)
+                if alpha == 0:
+                    return None
+                return (
+                    int(normalized[1:3], 16),
+                    int(normalized[3:5], 16),
+                    int(normalized[5:7], 16),
                 )
         except ValueError:
-            pass
+            return None
 
-    # Standard W3C default for unrecognized colors
+    rgb_match = _RGB_RE.match(normalized)
+    if rgb_match:
+        r, g, b = (
+            max(0, min(255, int(float(rgb_match.group(i))))) for i in (1, 2, 3)
+        )
+        alpha_str = rgb_match.group(4)
+        if alpha_str is not None:
+            alpha = (
+                float(alpha_str[:-1]) / 100.0
+                if alpha_str.endswith("%")
+                else float(alpha_str)
+            )
+            if alpha <= 0.0:
+                return None
+        return (r, g, b)
+
+    return None
+
+
+@lru_cache(maxsize=1024)
+def parse_color(color_str: str) -> tuple[int, int, int] | None:
+    """Parses a hex color string, rgb()/rgba(), or named color to an RGB tuple."""
+    if not color_str:
+        return (0, 0, 0)
+    normalized = color_str.strip().lower()
+
+    if normalized in _NO_COLOR_KEYWORDS:
+        return None
+
+    parsed = parse_color_optional(normalized)
+    if parsed is not None:
+        return parsed
+
+    # Standard W3C default for unrecognized foreground colors
     if DEFAULT_COLOR.startswith("#"):
-        return parse_color(DEFAULT_COLOR)
+        return parse_color_optional(DEFAULT_COLOR) or (0, 0, 0)
 
     return (0, 0, 0)

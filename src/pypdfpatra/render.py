@@ -100,6 +100,7 @@ def draw_pages(
         # Each page gets its own PDF /MediaBox matching its resolved @page size.
         pdf.add_page(format=(page_box.width, page_box.height))
         invalidate_fpdf_state(pdf)
+        pdf._patra_content_right = page_box.margin_left + page_box.content_width
 
         # Layer 1: @page background behind all content.
         _draw_page_decorations_for_page(pdf, page_box)

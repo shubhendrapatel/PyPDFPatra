@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import fpdf
 
-from pypdfpatra.colors import parse_color
+from pypdfpatra.colors import parse_color_optional
 from pypdfpatra.engine.tree import Box
 
 
@@ -30,7 +30,7 @@ def draw_background(
     if not bg_color_str or bg_color_str == "transparent":
         return
 
-    rgb = parse_color(bg_color_str)
+    rgb = parse_color_optional(bg_color_str)
     if rgb is None:
         return
     r, g, b = rgb
@@ -81,7 +81,7 @@ def draw_inline_backgrounds(
     if not bg_color_str or bg_color_str == "transparent":
         return
 
-    rgb = parse_color(bg_color_str)
+    rgb = parse_color_optional(bg_color_str)
     if rgb is None:
         return
     r, g, b = rgb

@@ -249,6 +249,25 @@ def generate_box_tree(
     return box
 
 
+def _merge_pseudo_style(node: Node, pseudo_style: dict) -> dict:
+    """Inherit typography properties from the host element into a pseudo-element."""
+    inherited_keys = (
+        "font-family",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "font-variant",
+        "color",
+        "line-height",
+        "letter-spacing",
+        "text-transform",
+    )
+    host_style = getattr(node, "style", {}) or {}
+    merged = {k: host_style[k] for k in inherited_keys if k in host_style}
+    merged.update(pseudo_style)
+    return merged
+
+
 def _process_pseudo_elements(node: Node, box: Box, base_url: str):
     """
     Synthesizes virtual nodes for ::before and ::after pseudo-elements.
@@ -271,7 +290,7 @@ def _process_pseudo_elements(node: Node, box: Box, base_url: str):
 
             pseudo_node = Node(tag="#text", props={})
             pseudo_node.parent = node
-            pseudo_node.style = before_style.copy()
+            pseudo_node.style = _merge_pseudo_style(node, before_style)
             pseudo_node.style["content"] = content_val
             pseudo_box = generate_box_tree(pseudo_node, base_url)
             if pseudo_box:
@@ -294,7 +313,7 @@ def _process_pseudo_elements(node: Node, box: Box, base_url: str):
 
             pseudo_node = Node(tag="#text", props={})
             pseudo_node.parent = node
-            pseudo_node.style = after_style.copy()
+            pseudo_node.style = _merge_pseudo_style(node, after_style)
             pseudo_node.style["content"] = content_val
             pseudo_box = generate_box_tree(pseudo_node, base_url)
             if pseudo_box:

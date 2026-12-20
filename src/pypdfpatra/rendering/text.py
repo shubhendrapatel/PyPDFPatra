@@ -19,6 +19,8 @@ from pypdfpatra.engine.tree import TextBox
 
 DEFAULT_RGB = (0, 0, 0)
 _TARGET_COUNTER_RE = re.compile(r"target-counter\(([^,]+),\s*page\)")
+_TARGET_TEXT_RE = re.compile(r"target-text\(([^)]+)\)")
+_LEADER_RE = re.compile(r"leader\(([^)]*)\)")
 
 
 def draw_text(
@@ -58,6 +60,18 @@ def draw_text(
                 replacement = "??"
             text_content = text_content.replace(
                 f"target-counter({target_id_raw}, page)", replacement
+            )
+
+    if "target-text" in text_content and anchor_map:
+        for target_id_raw in _TARGET_TEXT_RE.findall(text_content):
+            target_id = target_id_raw.strip("#'\" ")
+            entry = anchor_map.get(target_id)
+            if isinstance(entry, tuple) and len(entry) >= 3:
+                replacement = entry[2]
+            else:
+                replacement = ""
+            text_content = text_content.replace(
+                f"target-text({target_id_raw})", replacement
             )
 
     content_x = border_box_x + border_left + getattr(box, "padding_left", 0.0)
@@ -103,6 +117,39 @@ def draw_text(
     metrics = FontMetrics.get_instance()
     metrics.set_font_safe(pdf, family, size, fpdf_style)
 
+    draw_w = box.w
+    if "leader(" in text_content:
+        leader_match = _LEADER_RE.search(text_content)
+        if leader_match:
+            leader_glyph = leader_match.group(1).strip("'\" ") or "."
+            left_part = text_content[: leader_match.start()].rstrip()
+            right_part = text_content[leader_match.end() :].lstrip()
+
+            content_right = getattr(pdf, "_patra_content_right", pdf.w - content_x)
+            avail_w = max(box.w, content_right - content_x)
+
+            left_w = pdf.get_string_width(left_part)
+            right_w = pdf.get_string_width(right_part)
+            pad_w = pdf.get_string_width(" ")
+            glyph_unit = leader_glyph + " "
+            unit_w = pdf.get_string_width(glyph_unit)
+            if unit_w <= 0:
+                glyph_unit = "."
+                unit_w = max(1.0, pdf.get_string_width("."))
+
+            gap_w = avail_w - left_w - right_w - (2.0 * pad_w)
+            repeat_n = max(1, int(gap_w / unit_w)) if gap_w > 0 else 1
+            dots = (glyph_unit * repeat_n).rstrip()
+
+            # Draw left label, leader dots, and right-aligned page number
+            pdf.set_xy(content_x, local_y)
+            pdf.cell(w=left_w + pad_w, h=box.h, text=left_part, align="L")
+            pdf.set_xy(content_x + left_w + pad_w, local_y)
+            pdf.cell(w=max(0.0, gap_w), h=box.h, text=dots, align="C")
+            pdf.set_xy(content_x + avail_w - right_w, local_y)
+            pdf.cell(w=right_w, h=box.h, text=right_part, align="R")
+            return
+
     ls_str = style.get("letter-spacing", "normal").strip().lower()
     letter_spacing = 0.0
     if ls_str != "normal":
@@ -128,7 +175,7 @@ def draw_text(
             pdf.cell(w=c_w, h=box.h, text=char_to_draw)
             current_x += c_w
     else:
-        pdf.cell(w=box.w, h=box.h, text=text_content, align=fpdf_align)
+        pdf.cell(w=draw_w, h=box.h, text=text_content, align=fpdf_align)
 
     decoration = style.get("text-decoration", "none").strip().lower()
     if decoration not in ("none", ""):

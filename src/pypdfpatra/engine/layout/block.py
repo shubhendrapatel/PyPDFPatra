@@ -504,6 +504,10 @@ def _layout_block_children(
 
     prev_margin_bottom = 0.0
     first_child = True
+    # Remember the enclosing container's page name so a sibling's named page
+    # (e.g. ``h2 { page: clean; }``) does not leak onto subsequent overflow pages
+    # or following sibling sections.
+    container_page_name = current_page_name
 
     # Use a running horizontal baseline that can change per page
     current_content_x = content_x
@@ -573,21 +577,54 @@ def _layout_block_children(
             from .table import layout_table_context
 
             child_style = getattr(child_box.node, "style", {}) if child_box.node else {}
-            # Support page-break-before: always or NAMED page transitions.
-            # IMPORTANT: A child only changes the page context if it EXPLICITLY
-            # declares a different 'page:' property. Without 'page:', the child
-            # inherits the current page context and does NOT trigger a break.
+            # Support CSS2.1 page-break-before and CSS3 break-before
+            break_before = (
+                child_style.get("break-before")
+                or child_style.get("page-break-before")
+                or "auto"
+            ).strip().lower()
+
+            # W3C CSS Paged Media §6.2: named ``page`` applies to the element
+            # and its descendants, not to following siblings (whose default is
+            # the enclosing container's page name).
             child_page_prop = child_style.get("page")
             if child_page_prop is not None:
                 parsed_page = child_page_prop.strip().lower()
                 next_page_name = "default" if parsed_page == "auto" else parsed_page
+                page_name_changed = next_page_name != current_page_name
             else:
-                next_page_name = current_page_name  # Inherit, don't reset
+                next_page_name = container_page_name
+                page_name_changed = False
 
-            force_break = child_style.get("page-break-before") == "always"
-            page_name_changed = next_page_name != current_page_name
+            force_break = break_before in ("always", "page", "left", "right")
+            # True when no preceding content has been laid out on this page yet
+            # (handles both fresh post-break pages and body/section top padding).
+            at_page_top = first_child and (
+                abs(current_border_box_bottom - curr_page.content_top) < 1.0
+                or abs(current_border_box_bottom - content_y) < 1.0
+            )
             if page_name_changed:
-                force_break = True
+                current_page_name = next_page_name
+                if at_page_top and not force_break:
+                    # Already at the top of an empty/fresh page: apply the named
+                    # page style to this page instead of inserting a blank page.
+                    prev_page = curr_page
+                    curr_page = page_tracker.set_page_name(
+                        current_page_idx, current_page_name
+                    )
+                    current_border_box_bottom = curr_page.content_top
+                    mt = curr_page.margin_top
+                    page_boundary = curr_page.content_bottom
+                    if pos_cb and pos_cb.is_icb:
+                        current_content_x += (
+                            curr_page.margin_left - prev_page.margin_left
+                        )
+                        current_cb_w += (
+                            curr_page.content_width - prev_page.content_width
+                        )
+                else:
+                    force_break = True
+            else:
                 current_page_name = next_page_name
 
             if force_break:
@@ -597,6 +634,19 @@ def _layout_block_children(
                     current_page_name,
                     force_name=page_name_changed,
                 )
+                # Recto/verso parity breaks (0-indexed: even idx = odd/right page)
+                if break_before == "right" and next_page.page_index % 2 != 0:
+                    next_page = page_tracker.next_page(
+                        next_page.page_index,
+                        current_page_name,
+                        force_name=page_name_changed,
+                    )
+                elif break_before == "left" and next_page.page_index % 2 == 0:
+                    next_page = page_tracker.next_page(
+                        next_page.page_index,
+                        current_page_name,
+                        force_name=page_name_changed,
+                    )
                 current_border_box_bottom = next_page.content_top
                 curr_page = next_page
                 current_page_idx = curr_page.page_index
@@ -621,9 +671,15 @@ def _layout_block_children(
             current_page_idx = curr_page.page_index
             mt = curr_page.margin_top
             page_boundary = curr_page.content_bottom
-            if page_map is not None:
+            if page_map is not None and (
+                child_page_prop is not None or current_page_idx not in page_map
+            ):
                 page_map[current_page_idx] = current_page_name
-            child_box.page_name = current_page_name
+            child_box.page_name = (
+                page_map.get(current_page_idx, current_page_name)
+                if page_map is not None
+                else current_page_name
+            )
 
             # Phase 10: Clearance (CSS2.1 9.5.2)
             if child_box.clear_mode != "none":
@@ -822,15 +878,31 @@ def _layout_block_children(
                 prev_margin_bottom = child_box.margin_bottom
                 first_child = False  # Ensure subsequent children aren't first_child
 
-            # Phase 11: Support page-break-after: always
-            if child_style.get("page-break-after") == "always":
+            # Phase 11 / CSS Fragmentation Level 3: page-break-after & break-after
+            break_after = (
+                child_style.get("break-after")
+                or child_style.get("page-break-after")
+                or "auto"
+            ).strip().lower()
+            if break_after in ("always", "page", "left", "right"):
                 page_after = page_tracker.page_for_y(
                     current_border_box_bottom, current_page_name
                 )
                 next_page = page_tracker.next_page(
-                    page_after.page_index, current_page_name
+                    page_after.page_index, container_page_name, force_name=True
                 )
+                if break_after == "right" and next_page.page_index % 2 != 0:
+                    next_page = page_tracker.next_page(
+                        next_page.page_index, container_page_name, force_name=True
+                    )
+                elif break_after == "left" and next_page.page_index % 2 == 0:
+                    next_page = page_tracker.next_page(
+                        next_page.page_index, container_page_name, force_name=True
+                    )
                 current_border_box_bottom = next_page.content_top
+                current_page_name = container_page_name
+                prev_margin_bottom = 0.0
+                first_child = True
                 if pos_cb and pos_cb.is_icb:
                     delta_ml = next_page.margin_left - page_after.margin_left
                     delta_w = next_page.content_width - page_after.content_width
