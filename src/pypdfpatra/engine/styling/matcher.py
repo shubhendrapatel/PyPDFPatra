@@ -329,88 +329,134 @@ def _matches_single_selector(node: Node, selector: str, ancestors: List[Node]) -
     return _matches_simple_selector(node, selector)
 
 
-def _matches_simple_selector(node: Node, selector: str) -> bool:
+_ATTR_SELECTOR_RE = re.compile(r"\[([^\]]+)\]")
+_COMPOUND_TOKEN_RE = re.compile(r"([#.][^#.]+)")
+
+
+def _split_pseudo_classes(selector: str) -> tuple[str, list[str]]:
+    """Split a compound selector into ``(base_selector, [pseudo_clauses])``.
+
+    Ignores colons inside attribute selector brackets ``[attr="a:b"]``.
     """
-    Matches #id, .class, tag, pseudo-classes, or attribute selectors on a single node.
+    bracket_depth = 0
+    paren_depth = 0
+    first_colon = -1
+    for i, ch in enumerate(selector):
+        if ch == "[":
+            bracket_depth += 1
+        elif ch == "]":
+            bracket_depth = max(0, bracket_depth - 1)
+        elif ch == "(":
+            paren_depth += 1
+        elif ch == ")":
+            paren_depth = max(0, paren_depth - 1)
+        elif ch == ":" and bracket_depth == 0 and paren_depth == 0:
+            first_colon = i
+            break
+
+    if first_colon == -1:
+        return selector, []
+
+    base = selector[:first_colon]
+    pseudo_tail = selector[first_colon + 1 :]
+    pseudos = [p.strip() for p in pseudo_tail.split(":") if p.strip()]
+    return base, pseudos
+
+
+def _matches_simple_selector(node: Node, selector: str) -> bool:
+    """Match a W3C compound selector on a single node.
+
+    Supports combinations of tag/universal, multiple ``#id`` / ``.class``
+    selectors, ``[attr]`` / ``[attr="val"]`` attribute selectors, and chained
+    pseudo-classes (e.g. ``div.chapter``, ``a[href]``, ``p.a.b:first-child``).
     """
     if not selector:
         return False
 
-    # 1. Attribute Selectors [attr=val]
-    if selector.startswith("[") and selector.endswith("]"):
-        inner = selector[1:-1]
-        if "=" in inner:
-            attr, val = inner.split("=", 1)
-            val = val.strip("'\"")
-            return node.props.get(attr) == val
-        else:
-            return inner in node.props
+    base, pseudos = _split_pseudo_classes(selector.strip())
 
-    # 2. Pseudo-classes (multiple can be chained: div:first-child:hover)
-    if ":" in selector:
-        if selector.startswith(":"):
-            base = "*"
-            pseudo_full = selector[1:]
-        else:
-            base, pseudo_full = selector.split(":", 1)
+    # 1. Extract and check all attribute selectors ([attr], [attr="val"])
+    attr_matches = _ATTR_SELECTOR_RE.findall(base)
+    if attr_matches:
+        for inner in attr_matches:
+            if "=" in inner:
+                attr, val = inner.split("=", 1)
+                attr = attr.strip()
+                val = val.strip().strip("'\"")
+                if node.props.get(attr) != val:
+                    return False
+            elif inner.strip() not in node.props:
+                return False
+        base = _ATTR_SELECTOR_RE.sub("", base)
 
-        if base != "*" and not _matches_simple_selector(node, base):
+    # 2. Match tag, #id, and .class parts of the compound selector
+    if base and base != "*":
+        # Optional leading tag name before the first '#' or '.'
+        first_marker = len(base)
+        for ch in ("#", "."):
+            pos = base.find(ch)
+            if pos != -1 and pos < first_marker:
+                first_marker = pos
+
+        tag_part = base[:first_marker]
+        if tag_part and tag_part != "*" and tag_part.lower() != node.tag:
             return False
 
-        # Multiple pseudos can be chained: :first-child:nth-of-type(2)
-        for pseudo in [p.strip() for p in pseudo_full.split(":") if p]:
-            args = ""
-            if "(" in pseudo and pseudo.endswith(")"):
-                pseudo, args = pseudo[:-1].split("(", 1)
+        rest = base[first_marker:]
+        if rest:
+            node_classes: list[str] | None = None
+            for tok in _COMPOUND_TOKEN_RE.findall(rest):
+                if tok.startswith("#"):
+                    if node.props.get("id") != tok[1:]:
+                        return False
+                elif tok.startswith("."):
+                    if node_classes is None:
+                        node_classes = node.props.get("class", "").split()
+                    if tok[1:] not in node_classes:
+                        return False
 
-            if pseudo == "first-of-type":
-                if not node.parent:
-                    return True
-                siblings = [c for c in node.parent.children if c.tag == node.tag]
-                if not (siblings and siblings[0] == node):
-                    return False
-            elif pseudo == "last-of-type":
-                if not node.parent:
-                    return True
-                siblings = [c for c in node.parent.children if c.tag == node.tag]
-                if not (siblings and siblings[-1] == node):
-                    return False
-            elif pseudo == "first-child":
-                if not (node.parent and node.parent.children[0] == node):
-                    return False
-            elif pseudo == "last-child":
-                if not (node.parent and node.parent.children[-1] == node):
-                    return False
-            elif pseudo == "nth-child":
-                if not (
-                    node.parent
-                    and _matches_nth(node.parent.children.index(node) + 1, args)
-                ):
-                    return False
-            elif pseudo == "nth-of-type":
-                if not node.parent:
-                    return True
-                siblings = [c for c in node.parent.children if c.tag == node.tag]
-                if not (
-                    node in siblings and _matches_nth(siblings.index(node) + 1, args)
-                ):
-                    return False
-            else:
+    # 3. Evaluate chained pseudo-classes (if any)
+    for pseudo in pseudos:
+        args = ""
+        if "(" in pseudo and pseudo.endswith(")"):
+            pseudo, args = pseudo[:-1].split("(", 1)
+
+        if pseudo == "first-of-type":
+            if not node.parent:
+                continue
+            siblings = [c for c in node.parent.children if c.tag == node.tag]
+            if not (siblings and siblings[0] == node):
                 return False
-        return True
+        elif pseudo == "last-of-type":
+            if not node.parent:
+                continue
+            siblings = [c for c in node.parent.children if c.tag == node.tag]
+            if not (siblings and siblings[-1] == node):
+                return False
+        elif pseudo == "first-child":
+            if not (node.parent and node.parent.children[0] == node):
+                return False
+        elif pseudo == "last-child":
+            if not (node.parent and node.parent.children[-1] == node):
+                return False
+        elif pseudo == "nth-child":
+            if not (
+                node.parent
+                and _matches_nth(node.parent.children.index(node) + 1, args)
+            ):
+                return False
+        elif pseudo == "nth-of-type":
+            if not node.parent:
+                continue
+            siblings = [c for c in node.parent.children if c.tag == node.tag]
+            if not (
+                node in siblings and _matches_nth(siblings.index(node) + 1, args)
+            ):
+                return False
+        else:
+            return False
 
-    # 3. ID Matcher
-    if selector.startswith("#"):
-        return node.props.get("id") == selector[1:]
-
-    # 4. Class Matcher
-    if selector.startswith("."):
-        target_class = selector[1:]
-        node_classes = node.props.get("class", "").split()
-        return target_class in node_classes
-
-    # 5. Tag Matcher
-    return selector == node.tag or selector == "*"
+    return True
 
 
 def _matches_nth(index: int, formula: str) -> bool:

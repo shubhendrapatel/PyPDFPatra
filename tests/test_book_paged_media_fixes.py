@@ -208,3 +208,55 @@ def test_absolute_position_anchors_to_current_page_when_icb() -> None:
         assert "Back Cover" not in p1
         assert "Back Cover" in p2
 
+
+def test_compound_selectors_match_tag_class_id_and_attr() -> None:
+    """Compound selectors (div.chapter, a[href], .a.b, tag#id.cls[attr]) match."""
+    from pypdfpatra.api import build_tree
+    from pypdfpatra.engine import apply_styles, parse_stylesheets, resolve_styles
+
+    html_str = """<!doctype html>
+    <html>
+      <head>
+        <style>
+          div.chapter { page-break-before: always; margin-top: 4em; }
+          p.intro.lead { font-weight: bold; }
+          a[href] { text-decoration: underline; }
+          div#main.box[data-role="hero:1"]:first-child { color: red; }
+        </style>
+      </head>
+      <body>
+        <div id="main" class="box" data-role="hero:1">
+          <div class="chapter"><p class="intro lead"><a href="#x">Link</a></p></div>
+          <span class="chapter">Not a div</span>
+        </div>
+      </body>
+    </html>
+    """
+    root = build_tree(html_str)
+    css = parse_stylesheets(root, "")
+    apply_styles(root, css["qualified_rules"])
+    resolve_styles(root)
+
+    by_id_or_tag = {}
+    stack = [root]
+    while stack:
+        n = stack.pop()
+        if n.props.get("id") == "main":
+            by_id_or_tag["main"] = n
+        elif n.tag == "div" and n.props.get("class") == "chapter":
+            by_id_or_tag["div_chapter"] = n
+        elif n.tag == "span" and n.props.get("class") == "chapter":
+            by_id_or_tag["span_chapter"] = n
+        elif n.tag == "p":
+            by_id_or_tag["p"] = n
+        elif n.tag == "a":
+            by_id_or_tag["a"] = n
+        stack.extend(n.children)
+
+    assert by_id_or_tag["div_chapter"].style.get("page-break-before") == "always"
+    assert by_id_or_tag["span_chapter"].style.get("page-break-before") is None
+    assert by_id_or_tag["p"].style.get("font-weight") == "bold"
+    assert by_id_or_tag["a"].style.get("text-decoration") == "underline"
+    assert by_id_or_tag["main"].style.get("color") == "red"
+
+
