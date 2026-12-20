@@ -56,12 +56,20 @@ def register_page_anchors(pdf: fpdf.FPDF, pages: list[PageBox]) -> dict:
             if box is None:
                 continue
 
-            node_id = getattr(box.node, "props", {}).get("id")
-            if node_id and node_id not in anchor_map:
-                local_y = box.y + getattr(box, "margin_top", 0.0)
-                link_id = pdf.add_link()
-                pdf.set_link(link_id, y=local_y, page=page_idx + 1)
-                anchor_map[node_id] = (link_id, page_idx)
+            props = getattr(box.node, "props", {})
+            node_id = props.get("id")
+            anchor_names = [node_id] if node_id else []
+            if getattr(box.node, "tag", "").lower() == "a":
+                a_name = props.get("name")
+                if a_name and a_name not in anchor_names:
+                    anchor_names.append(a_name)
+
+            for anchor_key in anchor_names:
+                if anchor_key not in anchor_map:
+                    local_y = box.y + getattr(box, "margin_top", 0.0)
+                    link_id = pdf.add_link()
+                    pdf.set_link(link_id, y=local_y, page=page_idx + 1)
+                    anchor_map[anchor_key] = (link_id, page_idx)
 
             children = getattr(box, "children", None)
             if children:
@@ -90,17 +98,27 @@ def register_anchors(
             if box is None:
                 continue
 
-            node_id = getattr(box.node, "props", {}).get("id")
-            if node_id and node_id not in anchor_map:
-                border_box_y = (box.y + curr_dy) + getattr(box, "margin_top", 0.0)
-                page_idx = int(border_box_y / PAGE_HEIGHT)
-                local_y = border_box_y - (page_idx * PAGE_HEIGHT)
+            props = getattr(box.node, "props", {})
+            node_id = props.get("id")
+            anchor_names = [node_id] if node_id else []
+            if getattr(box.node, "tag", "").lower() == "a":
+                a_name = props.get("name")
+                if a_name and a_name not in anchor_names:
+                    anchor_names.append(a_name)
 
-                ensure_page(pdf, page_idx, page_rules=page_rules, page_names=page_names)
+            for anchor_key in anchor_names:
+                if anchor_key not in anchor_map:
+                    border_box_y = (box.y + curr_dy) + getattr(box, "margin_top", 0.0)
+                    page_idx = int(border_box_y / PAGE_HEIGHT)
+                    local_y = border_box_y - (page_idx * PAGE_HEIGHT)
 
-                link_id = pdf.add_link()
-                pdf.set_link(link_id, y=local_y, page=page_idx + 1)
-                anchor_map[node_id] = (link_id, page_idx)
+                    ensure_page(
+                        pdf, page_idx, page_rules=page_rules, page_names=page_names
+                    )
+
+                    link_id = pdf.add_link()
+                    pdf.set_link(link_id, y=local_y, page=page_idx + 1)
+                    anchor_map[anchor_key] = (link_id, page_idx)
 
             if hasattr(box, "children") and box.children:
                 _collect(box.children, curr_dy)

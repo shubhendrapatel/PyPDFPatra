@@ -9,6 +9,7 @@ from __future__ import annotations
 import fpdf
 
 from pypdfpatra.defaults import DEFAULT_FONT_FAMILY
+from pypdfpatra.engine.font_metrics import FontMetrics
 from pypdfpatra.engine.tree import Box
 from pypdfpatra.logger import logger
 
@@ -45,9 +46,18 @@ def draw_image(
         if not alt_text:
             alt_text = img_src.split("/")[-1].split("\\")[-1]
 
+        computed_font = getattr(box, "computed_font", None)
+        font_family = computed_font[0] if computed_font else DEFAULT_FONT_FAMILY
+
         pdf.set_xy(content_x + 2, local_y + 2)
         pdf.set_text_color(150, 150, 150)
-        pdf.set_font(DEFAULT_FONT_FAMILY, size=8)
-        pdf.cell(w=max(0, box.w - 4), h=10, text=alt_text, align="L")
+        # Route through FontMetrics.set_font_safe so pdf._patra_font_state stays
+        # synchronized with fpdf2's active font for subsequent text boxes.
+        FontMetrics.get_instance().set_font_safe(pdf, font_family, 8.0, "")
+        try:
+            pdf.cell(w=max(0, box.w - 4), h=10, text=alt_text, align="L")
+        except fpdf.errors.FPDFUnicodeEncodingException:
+            safe_alt = alt_text.encode("latin-1", errors="replace").decode("latin-1")
+            pdf.cell(w=max(0, box.w - 4), h=10, text=safe_alt, align="L")
         pdf.set_draw_color(0, 0, 0)
         pdf.set_text_color(0, 0, 0)

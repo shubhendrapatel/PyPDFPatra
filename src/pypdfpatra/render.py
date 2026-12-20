@@ -290,20 +290,25 @@ def draw_boxes(
         href = getattr(box.node, "props", {}).get("href")
         if href:
             target = href
-            if href.startswith("#") and anchor_map:
+            if href.startswith("#"):
                 target_id = href[1:]
-                if target_id in anchor_map:
+                if anchor_map and target_id in anchor_map:
                     target = anchor_map[target_id]
                     if isinstance(target, tuple):
                         target = target[0]
+                else:
+                    # Skip unresolved internal fragment links rather than passing
+                    # an unregistered "#name" destination that crashes fpdf2 output.
+                    target = None
 
-            pdf.link(
-                x=border_box_x,
-                y=border_box_y,
-                w=border_box_w,
-                h=border_box_h,
-                link=target,
-            )
+            if target is not None:
+                pdf.link(
+                    x=border_box_x,
+                    y=border_box_y,
+                    w=border_box_w,
+                    h=border_box_h,
+                    link=target,
+                )
 
         if b_type == BOX_TYPE_TEXT or b_type == BOX_TYPE_MARKER:
             _draw_text(

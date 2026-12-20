@@ -221,3 +221,48 @@ def test_flex_keyword_shorthand_expansion_and_layout() -> None:
     assert pdf_bytes is not None
     assert pdf_bytes.startswith(b"%PDF")
 
+
+def test_unresolved_fragment_link_and_named_anchor_do_not_crash() -> None:
+    """Broken #fragment links are skipped safely; <a name> anchors resolve."""
+    html_str = """<!doctype html>
+    <html>
+      <body>
+        <p><a href="#missing-target">Broken TOC Link</a></p>
+        <p><a href="#chap1">Valid Named Anchor Link</a></p>
+        <h2><a name="chap1">Chapter 1</a></h2>
+      </body>
+    </html>
+    """
+
+    pdf_bytes = HTML(string=html_str).write_pdf()
+    assert pdf_bytes is not None
+    assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_missing_image_fallback_preserves_unicode_font_state() -> None:
+    """Missing image alt text renders safely without corrupting cached PDF font."""
+    html_str = """<!doctype html>
+    <html>
+      <head>
+        <style>
+          @font-face {
+            font-family: SourceSerifPro;
+            src: url("fonts/SourceSerifPro-Regular.ttf") format("truetype");
+          }
+          * { font-family: SourceSerifPro; font-size: 10pt; }
+        </style>
+      </head>
+      <body>
+        <p>Before image\u2019s text.</p>
+        <img src="does_not_exist.png" alt="Missing\u2019s alt text">
+        <p>After image\u2019s Unicode text.</p>
+      </body>
+    </html>
+    """
+
+    pdf_bytes = HTML(string=html_str, base_url=BOOK_DIR).write_pdf()
+    assert pdf_bytes is not None
+    assert pdf_bytes.startswith(b"%PDF")
+
+
+
