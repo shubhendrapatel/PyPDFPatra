@@ -102,8 +102,76 @@ class PreprocessedRule:
                 )
 
 
+class _RuleIndex:
+    """Indexes ``PreprocessedRule`` objects by tag, class, id, and universal."""
+
+    __slots__ = ("by_tag", "by_class", "by_id", "universal")
+
+    def __init__(self, rules: List[PreprocessedRule]) -> None:
+        self.by_tag: dict[str, list[tuple[int, PreprocessedRule]]] = {}
+        self.by_class: dict[str, list[tuple[int, PreprocessedRule]]] = {}
+        self.by_id: dict[str, list[tuple[int, PreprocessedRule]]] = {}
+        self.universal: list[tuple[int, PreprocessedRule]] = []
+
+        for idx, rule in enumerate(rules):
+            entry = (idx, rule)
+            if rule.universal:
+                self.universal.append(entry)
+                continue
+            for tag in rule.tag_targets:
+                bucket = self.by_tag.get(tag)
+                if bucket is None:
+                    self.by_tag[tag] = [entry]
+                else:
+                    bucket.append(entry)
+            for cls in rule.class_targets:
+                bucket = self.by_class.get(cls)
+                if bucket is None:
+                    self.by_class[cls] = [entry]
+                else:
+                    bucket.append(entry)
+            for node_id in rule.id_targets:
+                bucket = self.by_id.get(node_id)
+                if bucket is None:
+                    self.by_id[node_id] = [entry]
+                else:
+                    bucket.append(entry)
+
+    def candidates_for(
+        self, tag: str, node_id: str | None, classes: list[str]
+    ) -> list[PreprocessedRule]:
+        """Return matching candidate rules in original stylesheet source order."""
+        hits: dict[int, PreprocessedRule] = {}
+        if self.universal:
+            for idx, rule in self.universal:
+                hits[idx] = rule
+        bucket = self.by_tag.get(tag)
+        if bucket:
+            for idx, rule in bucket:
+                hits[idx] = rule
+        if node_id:
+            bucket = self.by_id.get(node_id)
+            if bucket:
+                for idx, rule in bucket:
+                    hits[idx] = rule
+        if classes:
+            for cls in classes:
+                bucket = self.by_class.get(cls)
+                if bucket:
+                    for idx, rule in bucket:
+                        hits[idx] = rule
+        if not hits:
+            return []
+        if len(hits) == 1:
+            return list(hits.values())
+        return [hits[i] for i in sorted(hits)]
+
+
 def apply_styles(
-    node: Node, rules: List[PreprocessedRule], ancestors: List[Node] = None
+    node: Node,
+    rules: List[PreprocessedRule],
+    ancestors: List[Node] = None,
+    _rule_index: _RuleIndex | None = None,
 ) -> None:
     """
     Recursively matches CSS rules to a Node and its children, applying them
@@ -121,6 +189,9 @@ def apply_styles(
             if isinstance(r, (PreprocessedRule, tinycss2.ast.QualifiedRule))
         ]
 
+    if _rule_index is None:
+        _rule_index = _RuleIndex(rules)
+
     if ancestors is None:
         ancestors = []
         curr = node.parent
@@ -128,28 +199,14 @@ def apply_styles(
             ancestors.append(curr)
             curr = curr.parent
 
-    # 1. Filter Rules by Index
+    # 1. Lookup candidate rules via O(1) index buckets (preserving source order)
     tag = getattr(node, "tag", "").lower()
-    node_id = getattr(node, "props", {}).get("id")
-    classes = getattr(node, "props", {}).get("class", "").split()
+    props = getattr(node, "props", {})
+    node_id = props.get("id")
+    class_str = props.get("class")
+    classes = class_str.split() if class_str else []
 
-    candidate_rules = []
-    for rule in rules:
-        matched_by_index = False
-        if rule.universal:
-            matched_by_index = True
-        elif tag in rule.tag_targets:
-            matched_by_index = True
-        elif node_id and node_id in rule.id_targets:
-            matched_by_index = True
-        else:
-            for cls in classes:
-                if cls in rule.class_targets:
-                    matched_by_index = True
-                    break
-
-        if matched_by_index:
-            candidate_rules.append(rule)
+    candidate_rules = _rule_index.candidates_for(tag, node_id, classes)
 
     # 2. Collect all matching declarations from candidate Rules
     # List of (specificity_tuple, declaration_name, value, is_important)
@@ -182,7 +239,7 @@ def apply_styles(
 
     # 3. Apply Inline Styles (Normal)
     inline_important_props = []
-    inline_style_str = node.props.get("style")
+    inline_style_str = props.get("style")
     if inline_style_str:
         inline_decls = tinycss2.parse_declaration_list(
             inline_style_str, skip_comments=True, skip_whitespace=True
@@ -207,10 +264,13 @@ def apply_styles(
     for name, val in inline_important_props:
         node.style[name] = val
 
-    # 6. Recursively apply to children
-    child_ancestors = [node] + ancestors
-    for child in node.children:
-        apply_styles(child, rules, child_ancestors)
+    # 6. Recursively apply to children (skip #text leaf nodes)
+    children = node.children
+    if children:
+        child_ancestors = [node] + ancestors
+        for child in children:
+            if child.tag != "#text":
+                apply_styles(child, rules, child_ancestors, _rule_index)
 
 
 def _serialize_declaration_value(

@@ -303,3 +303,48 @@ def test_headerless_table_rowspan_breaks_cleanly_to_next_page():
                     stack.append(c)
 
 
+def test_headings_generate_pdf_bookmarks_and_clamp_skipped_levels():
+    # Arrange: headings with nested inline markup and a skipped h2 -> h4 jump
+    html = """
+    <html>
+      <body>
+        <h2><em>Chapter</em> 1</h2>
+        <h4>Skipped Subheading</h4>
+        <h1>Top Level</h1>
+      </body>
+    </html>
+    """
+
+    # Act
+    pdf_bytes = HTML(string=html).write_pdf()
+
+    # Assert
+    assert b"/Type /Outlines" in pdf_bytes
+    titles = re.findall(rb"/Title \(([^)]*)\)", pdf_bytes)
+    assert titles == [b"Chapter 1", b"Skipped Subheading", b"Top Level"]
+
+
+def test_empty_and_nested_inline_anchors_resolve_internal_links():
+    # Arrange: TOC links targeting empty, plain, and nested inline <a> anchors
+    html = """
+    <html>
+      <body>
+        <p><a href="#empty-anchor">To Empty</a></p>
+        <p><a href="#plain-anchor">To Plain</a></p>
+        <p><a href="#nested-anchor">To Nested</a></p>
+        <p><a id="empty-anchor"><!-- anchor --></a></p>
+        <p><a id="plain-anchor">Plain Target</a></p>
+        <p><a id="nested-anchor"><b>Nested Target</b></a></p>
+      </body>
+    </html>
+    """
+
+    # Act
+    pdf_bytes = HTML(string=html).write_pdf()
+
+    # Assert
+    assert len(re.findall(rb"/Subtype\s*/Link", pdf_bytes)) == 3
+    assert len(re.findall(rb"/Dest\s*\[[^\]]+\]", pdf_bytes)) == 3
+
+
+

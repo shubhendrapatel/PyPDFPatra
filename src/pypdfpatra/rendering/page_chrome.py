@@ -84,6 +84,11 @@ def register_page_anchors(pdf: fpdf.FPDF, pages: list[PageBox]) -> dict:
                 a_name = props.get("name")
                 if a_name and a_name not in anchor_names:
                     anchor_names.append(a_name)
+            extra_anchors = props.get("_anchors")
+            if extra_anchors:
+                for a_key in extra_anchors:
+                    if a_key and a_key not in anchor_names:
+                        anchor_names.append(a_key)
 
             if anchor_names:
                 target_text = _extract_box_text(box)
@@ -134,6 +139,11 @@ def register_anchors(
                 a_name = props.get("name")
                 if a_name and a_name not in anchor_names:
                     anchor_names.append(a_name)
+            extra_anchors = props.get("_anchors")
+            if extra_anchors:
+                for a_key in extra_anchors:
+                    if a_key and a_key not in anchor_names:
+                        anchor_names.append(a_key)
 
             if anchor_names:
                 target_text = _extract_box_text(box)

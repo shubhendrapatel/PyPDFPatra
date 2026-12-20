@@ -13,7 +13,7 @@ from pypdfpatra.defaults import SMALL_CAPS_RATIO
 from pypdfpatra.engine.font_metrics import FontMetrics, parse_font
 from pypdfpatra.engine.page import PageGeometryTracker, get_page_tracker
 from pypdfpatra.engine.styling.utils import parse_css_length
-from pypdfpatra.engine.tree import Box, LineBox, TextBox
+from pypdfpatra.engine.tree import Box, LineBox, Node, TextBox
 
 from .common import PosCB
 
@@ -132,10 +132,34 @@ def _calculate_inline_bg_regions(line_box: LineBox) -> None:
             pass
 
 
-def _flatten_inline(boxes: list[Box], parent_inline=None) -> list[Box]:
+def _collect_inline_anchors(box: Box) -> list[str]:
+    """Return ``id`` / ``<a name>`` anchor names defined on an inline box."""
+    node = box.node
+    if node is None:
+        return []
+    props = getattr(node, "props", None)
+    if not props:
+        return []
+    anchors: list[str] = []
+    node_id = props.get("id")
+    if node_id:
+        anchors.append(node_id)
+    if getattr(node, "tag", "").lower() == "a":
+        a_name = props.get("name")
+        if a_name and a_name not in anchors:
+            anchors.append(a_name)
+    return anchors
+
+
+def _flatten_inline(
+    boxes: list[Box],
+    parent_inline=None,
+    empty_anchors: list[str] | None = None,
+) -> list[Box]:
     """
     Flattens nested InlineBox wrappers into a 1D sequence for line wrapper.
-    Also tracks inline parent on each TextBox for background-color support.
+    Also tracks inline parent on each TextBox for background-color support,
+    and preserves ``href`` / ``id`` / ``<a name>`` metadata across flattening.
     Stores parent reference in node.props (Cython objects lack __dict__).
     """
     flat = []
@@ -147,15 +171,33 @@ def _flatten_inline(boxes: list[Box], parent_inline=None) -> list[Box]:
             flat.append(b)
         elif b.__class__.__name__ == "InlineBox":
             href = getattr(b.node, "props", {}).get("href")
-            children = _flatten_inline(b.children, parent_inline=b)
+            anchors = _collect_inline_anchors(b)
+            children = _flatten_inline(
+                b.children, parent_inline=b, empty_anchors=empty_anchors
+            )
             if href:
                 for c in children:
                     # Inherit the anchor's href if the child node doesn't have one
                     if c.node and "href" not in c.node.props:
                         c.node.props["href"] = href
+            if anchors:
+                attached = False
+                for c in children:
+                    if c.node and hasattr(c.node, "props"):
+                        existing = c.node.props.get("_anchors")
+                        if existing is None:
+                            c.node.props["_anchors"] = list(anchors)
+                        else:
+                            for key in anchors:
+                                if key not in existing:
+                                    existing.append(key)
+                        attached = True
+                        break
+                if not attached and empty_anchors is not None:
+                    empty_anchors.extend(anchors)
             flat.extend(children)
         elif b.__class__.__name__ == "LineBox":
-            flat.extend(_flatten_inline(b.children, parent_inline))
+            flat.extend(_flatten_inline(b.children, parent_inline, empty_anchors))
         else:
             # Store parent reference for non-TextBox children too
             if b.node and hasattr(b.node, "props"):
@@ -924,7 +966,14 @@ def layout_inline_context(
         line_x, line_w = cb_x, cb_w
 
     # Flow the inline children
-    flat_children = _flatten_inline(inline_children)
+    empty_anchors: list[str] = []
+    flat_children = _flatten_inline(inline_children, empty_anchors=empty_anchors)
+    if empty_anchors:
+        anchor_node = Node(tag="#anchor", props={"_anchors": empty_anchors})
+        anchor_box = Box(node=anchor_node, init_children=False)
+        anchor_box.x = line_x
+        anchor_box.y = current_y
+        parent_box.children.append(anchor_box)
     for child in flat_children:
         if isinstance(child, TextBox):
             (

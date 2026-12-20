@@ -38,6 +38,11 @@ from pypdfpatra.rendering import (
     register_anchors,
     register_page_anchors,
 )
+from pypdfpatra.rendering.page_chrome import _extract_box_text
+from pypdfpatra.rendering.text import (
+    PageTextBatch as _PageTextBatch,
+    flush_text_batch as _flush_text_batch,
+)
 
 if TYPE_CHECKING:
     from pypdfpatra.engine.layout.pagination import PageBox
@@ -101,6 +106,7 @@ def draw_pages(
         pdf.add_page(format=(page_box.width, page_box.height))
         invalidate_fpdf_state(pdf)
         pdf._patra_content_right = page_box.margin_left + page_box.content_width
+        pdf._patra_text_batch = _PageTextBatch()
 
         # Layer 1: @page background behind all content.
         _draw_page_decorations_for_page(pdf, page_box)
@@ -115,6 +121,7 @@ def draw_pages(
                 page_rules=page_rules,
                 page_box=page_box,
             )
+        _flush_text_batch(pdf)
 
         # Layer 3: position: fixed headers/footers stamped on this page.
         if page_box.fixed_children:
@@ -126,6 +133,7 @@ def draw_pages(
                 page_rules=page_rules,
                 page_box=page_box,
             )
+        _flush_text_batch(pdf)
 
         # Layer 4: @page border and running margin boxes above clipped content.
         _draw_margin_boxes_for_page(
@@ -135,6 +143,7 @@ def draw_pages(
             anchor_map=anchor_map,
             string_map=string_map,
         )
+        pdf._patra_text_batch = None
 
 
 def draw_boxes(
@@ -223,6 +232,16 @@ def draw_boxes(
             border_box_h -= caption_h
 
         is_fixed = getattr(box, "position", "static") == "fixed"
+
+        if (
+            style.get("background-color")
+            or style.get("background-image")
+            or border_top > 0
+            or border_bottom > 0
+            or border_left > 0
+            or border_right > 0
+        ):
+            _flush_text_batch(pdf)
 
         _draw_background(
             pdf,
@@ -331,19 +350,27 @@ def draw_boxes(
         # Phase 7: PDF Bookmarks (Outlines) for Headings
         tag = getattr(box.node, "tag", "").lower()
         if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-            level = int(tag[1]) - 1
-            heading_text = ""
-            for child in box.children:
-                if child.box_type == BOX_TYPE_TEXT:
-                    heading_text += child.text_content
-
-            if heading_text:
-                old_y = pdf.y
-                pdf.y = border_box_y
-                pdf.start_section(heading_text, level=level - 1)
-                pdf.y = old_y
+            seen_headings = getattr(pdf, "_patra_seen_headings", None)
+            if seen_headings is None:
+                seen_headings = set()
+                pdf._patra_seen_headings = seen_headings
+            node_key = id(box.node)
+            if node_key not in seen_headings:
+                heading_text = _extract_box_text(box)
+                if heading_text:
+                    seen_headings.add(node_key)
+                    raw_level = max(0, int(tag[1]) - 1)
+                    last_level = getattr(pdf, "_patra_last_outline_level", -1)
+                    # fpdf2 rejects skipped outline levels; clamp to last_level + 1.
+                    level = min(raw_level, last_level + 1)
+                    pdf._patra_last_outline_level = level
+                    old_y = pdf.y
+                    pdf.y = border_box_y
+                    pdf.start_section(heading_text, level=level)
+                    pdf.y = old_y
 
         if b_type == BOX_TYPE_IMAGE:
+            _flush_text_batch(pdf)
             _draw_image(
                 pdf,
                 box,
